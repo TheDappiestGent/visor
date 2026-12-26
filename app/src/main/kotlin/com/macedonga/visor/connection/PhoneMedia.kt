@@ -18,6 +18,7 @@ import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.util.Base64
 import androidx.core.app.NotificationManagerCompat
 import com.macedonga.visor.R
 import com.macedonga.visor.core.protocol.Wire
@@ -27,6 +28,9 @@ import com.macedonga.visor.core.session.Responder
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.log.responderScope
 import com.macedonga.visor.notify.MirrorListener
+import com.macedonga.visor.phone.PhoneActions
+import com.macedonga.visor.phone.Tidal
+import com.macedonga.visor.phone.TidalItem
 import com.macedonga.visor.phone.mayOpenApps
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.ByteArrayOutputStream
@@ -42,13 +46,20 @@ import kotlinx.coroutines.sync.withLock
  * channel, MediaPlayerInfo {1 player, 2 content type, 3 liked, 4 package} (type 100) and the cover art as a JPEG in
  * 1024-byte pieces (101, the last one 102; an empty 102 clears it), again whenever the playing session changes. With an
  * Android phone the Display's music screen takes the cover only from here; title and artist come over AVRCP.
- * SystemUI's music screen asks for playlists (8, 12), answered empty (9, 13), likes (15, the heart or thumb rating or
+ * SystemUI's music screen asks for playlists: Spotify's (8, answered 9, then a cover each on 10) and a named partner's (12,
+ * 13, 14). Both get the wearer's TIDAL playlists once Visor is signed in to TIDAL, else none; the one picked comes back as
+ * a launch (1) with its link. The Meta app answers only 8. It also asks for likes (15, the heart or thumb rating or
  * the app's like action; no reply, the new state goes in the next 100) and asks for notification access (11). The
  * native music handler launches apps (1, and 7 with a package) on a channel it closes at once, so they get no reply;
  * an app starts from the foreground or as a companion only. Other requests are logged once and not answered.
  */
 @Singleton
-class PhoneMedia @Inject constructor(@ApplicationContext private val context: Context, private val log: EventLog) : Responder {
+class PhoneMedia @Inject constructor(
+    @ApplicationContext private val context: Context,
+    private val log: EventLog,
+    private val phone: PhoneActions,
+    private val tidal: Tidal,
+) : Responder {
     private val scope = responderScope(log, "Media", Dispatchers.Main)
     private val sending = Mutex()
     private val main = Handler(Looper.getMainLooper())
@@ -59,6 +70,7 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
     @Volatile private var controller: MediaController? = null
     private var sentInfo: ByteArray? = null
     private var sentArt: Bitmap? = null
+    private var describedTidal = false
 
     private val onSessions = MediaSessionManager.OnActiveSessionsChangedListener { follow(it.orEmpty()) }
     private val onChange = object : MediaController.Callback() {
@@ -79,6 +91,8 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
                 }
                 watch()
                 push()
+                // Read ahead: the music screen may not wait for TIDAL.
+                if (tidal.ready) launch(Dispatchers.IO) { tidal.playlists().take(PLAYLISTS).forEach { tidal.cover(it) } }
             }
             MT_INFO_REQUEST -> {
                 val (player, name) = player(controller)
@@ -106,14 +120,41 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
                     log.add("Notification access: Visor may not open settings from the background")
                 }
             }
-            MT_SPOTIFY_PLAYLISTS_REQUEST -> connection.send(reply, EMPTY, messageType = MT_SPOTIFY_PLAYLISTS_RESPONSE)
+            MT_SPOTIFY_PLAYLISTS_REQUEST -> scope.launch(Dispatchers.IO) { sendPlaylists(connection, reply, null) }
             MT_PLAYLIST_REQUEST -> {
                 val partner = fields(message)?.bytes(1) ?: EMPTY
-                connection.send(reply, Wire.fieldBytes(3, partner), messageType = MT_PLAYLIST_RESPONSE)
+                scope.launch(Dispatchers.IO) { sendPlaylists(connection, reply, partner) }
             }
             else -> if (unserved.add(message.info.messageType)) log.add("Partner ecosystem: request ${message.info.messageType} not served")
         }
     }
+
+    /**
+     * PlaylistInfoResponse {1 count, 2 playlists {1 title, 2 subtitle, 3 image url, 4 link}, 3 partner}, then for each cover
+     * {1 link, 2 JPEG in base64, 3 partner}. Spotify's own pair of messages is the same without the partner.
+     */
+    private suspend fun sendPlaylists(connection: DataXConnection, reply: Int, partner: ByteArray?) {
+        val who = partner?.let { Wire.fieldBytes(3, it) } ?: EMPTY
+        val lists = tidal.playlists().take(PLAYLISTS)
+        val body = lists.fold(if (lists.isEmpty()) EMPTY else Wire.fieldVarint(1, lists.size.toLong())) { all, p ->
+            all + Wire.fieldBytes(
+                2,
+                Wire.fieldString(1, p.name.take(NAME_MAX)) + Wire.fieldString(2, p.about) + Wire.fieldString(3, p.coverUrl) + Wire.fieldString(4, link(p)),
+            )
+        }
+        connection.send(reply, body + who, messageType = if (partner == null) MT_SPOTIFY_PLAYLISTS_RESPONSE else MT_PLAYLIST_RESPONSE)
+        var covers = 0
+        for (p in lists) {
+            val jpeg = tidal.cover(p) ?: continue
+            val image = Wire.fieldString(1, link(p)) + Wire.fieldString(2, Base64.encodeToString(jpeg, Base64.NO_WRAP)) + who
+            connection.send(reply, image, messageType = if (partner == null) MT_SPOTIFY_PLAYLIST_IMAGE else MT_PLAYLIST_IMAGE)
+            covers++
+        }
+        val asked = partner?.decodeToString()?.ifEmpty { "no named app" } ?: "Spotify"
+        log.add("Playlists: the glasses asked for those of $asked; sent ${lists.size} from TIDAL, $covers covers")
+    }
+
+    private fun link(item: TidalItem) = item.links.last()
 
     override suspend fun closed(channelId: Int, connection: DataXConnection) {
         if (subscriber?.let { it.first === connection && it.second == DataXConnection.mirror(channelId) } == true) subscriber = null
@@ -150,6 +191,11 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
         if (next?.sessionToken != controller?.sessionToken) {
             controller?.unregisterCallback(onChange)
             controller = next
+            // What TIDAL lets others do, for the like button: said once, by the names it gives.
+            if (next?.packageName == Tidal.PACKAGE && !describedTidal) next.playbackState?.let { state ->
+                describedTidal = true
+                log.add("TIDAL: rating type ${next.ratingType}, own actions ${state.customActions.map { it.action }}, actions ${state.actions.toString(16)}")
+            }
             next?.registerCallback(onChange, main)
         }
         push()
@@ -207,7 +253,7 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
     // MediaPlayer: the partner apps the Display knows by name, any other player as 0 with its package.
     private fun player(session: MediaController?): Pair<Long, String> {
         if (context.packageName !in NotificationManagerCompat.getEnabledListenerPackages(context)) return NO_ACCESS to ""
-        val pkg = session?.packageName ?: return 0L to ""
+        val pkg = session?.packageName?.let(tidal::told) ?: return 0L to ""
         return (PLAYERS[pkg] ?: 0L) to pkg
     }
 
@@ -245,8 +291,16 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
     }
 
     // Tap and hold on a music tile asks for the app and its music: its session plays when it has one.
-    private fun tryLaunch(pkg: String, payload: String) {
-        if (pkg.isEmpty() || pkg == BE_MY_EYES) return
+    private suspend fun tryLaunch(asked: String, payload: String) {
+        if (payload.isNotEmpty() && payload != TAP_AND_HOLD) log.add("Partner app $asked: asked with \"${payload.take(120)}\"")
+        tidal.named(payload)?.let { item ->
+            val done = phone.playTidal(item)
+            log.add("TIDAL: the glasses picked a playlist; " + (done.failure ?: if (done.playing.isNotEmpty()) "it plays" else done.gaveUp.ifEmpty { "it is open" }))
+            return
+        }
+        if (asked.isEmpty() || asked == BE_MY_EYES) return
+        // A tap meant for Spotify, on a phone with TIDAL in its place.
+        val pkg = if (asked == SPOTIFY && tidal.ready && context.packageManager.getLaunchIntentForPackage(SPOTIFY) == null) Tidal.PACKAGE else asked
         if (!launch(pkg)) return log.add("Partner app $pkg: not started from the background")
         if (payload == TAP_AND_HOLD) sessions?.let { active(it) }?.firstOrNull { it.packageName == pkg }?.transportControls?.play()
     }
@@ -288,9 +342,11 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
         private const val MT_CONNECT_AUDIO_APP = 7
         private const val MT_SPOTIFY_PLAYLISTS_REQUEST = 8
         private const val MT_SPOTIFY_PLAYLISTS_RESPONSE = 9
+        private const val MT_SPOTIFY_PLAYLIST_IMAGE = 10
         private const val MT_NOTIFICATION_ACCESS = 11
         private const val MT_PLAYLIST_REQUEST = 12
         private const val MT_PLAYLIST_RESPONSE = 13
+        private const val MT_PLAYLIST_IMAGE = 14
         private const val MT_LIKE = 15
         private const val MT_PLAYER_INFO = 100
         private const val MT_ART_PIECE = 101
@@ -300,6 +356,8 @@ class PhoneMedia @Inject constructor(@ApplicationContext private val context: Co
         private const val LIKED_YES = 1L
         private const val LIKED_NO = 2L
         private const val NO_ACCESS = 7L
+        private const val PLAYLISTS = 10
+        private const val NAME_MAX = 80
         private const val CHUNK = 1024
         private const val MAX_SIDE = 300
         private const val JPEG_QUALITY = 70

@@ -43,6 +43,7 @@ import com.macedonga.visor.outside.NetworkClient
 import com.macedonga.visor.outside.NetworkClients
 import com.macedonga.visor.pairs.Pairs
 import com.macedonga.visor.phone.SpotifySearch
+import com.macedonga.visor.phone.Tidal
 import com.macedonga.visor.update.Updates
 import dagger.hilt.android.lifecycle.HiltViewModel
 import dagger.hilt.android.qualifiers.ApplicationContext
@@ -89,6 +90,7 @@ class Backups @Inject constructor(
     private val bands: Bands,
     private val toolkit: ToolkitStore,
     private val spotify: SpotifySearch,
+    private val tidal: Tidal,
     private val developer: DeveloperMode,
     private val networkClients: NetworkClients,
     private val pairs: Pairs,
@@ -198,6 +200,9 @@ class Backups @Inject constructor(
         if (spotify.clientId.isNotEmpty() || spotify.clientSecret.isNotEmpty()) {
             creds.put("spotify", JSONObject().put("clientId", spotify.clientId).put("clientSecret", spotify.clientSecret))
         }
+
+        // The Client ID only: a sign-in is one tap away.
+        if (tidal.clientId.isNotEmpty()) creds.put("tidal", JSONObject().put("clientId", tidal.clientId))
 
         creds.put(
             "developer",
@@ -442,6 +447,8 @@ class Backups @Inject constructor(
             if (s.has("clientId")) spotify.clientId = s.optString("clientId")
             if (s.has("clientSecret")) spotify.clientSecret = s.optString("clientSecret")
         }
+
+        creds.optJSONObject("tidal")?.optString("clientId")?.takeIf { it.isNotBlank() }?.let { tidal.clientId = it }
 
         creds.optJSONObject("developer")?.let { d ->
             val token = d.optString("token")
