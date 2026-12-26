@@ -343,6 +343,7 @@ class MirrorListener : NotificationListenerService(), Messaging {
         if (messages.isEmpty()) return
         val title = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.takeIf { group } ?: extras.getCharSequence(Notification.EXTRA_TITLE)
         val id = threadOf(sbn, numbers.singleOrNull(), group)
+        sbn.notification.shortcutId?.let { chatChannels.saw(id, it) }
         recent.remember(id, title?.toString().orEmpty(), group, numbers.toList(), messages)
     }
 
