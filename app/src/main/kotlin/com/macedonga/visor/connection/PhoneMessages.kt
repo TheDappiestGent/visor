@@ -139,7 +139,7 @@ class PhoneMessages @Inject constructor(
                     Wire.fieldString(1, t.id) + Wire.fieldString(2, name) +
                         (if (t.group) Wire.fieldVarint(3, THREAD_GROUP) else ByteArray(0)) +
                         Wire.fieldString(4, snippet) + Wire.fieldVarint(5, t.date) +
-                        t.numbers.fold(ByteArray(0)) { acc, a -> acc + Wire.fieldBytes(6, Wire.fieldString(1, a)) },
+                        t.numbers.fold(ByteArray(0)) { acc, a -> acc + Wire.fieldBytes(6, Wire.fieldString(1, full(a))) },
                 )
             }
             body += Wire.fieldVarint(3, threads.maxOfOrNull { it.date } ?: 0)
@@ -512,10 +512,17 @@ class PhoneMessages @Inject constructor(
         return written(number)
     }
 
-    private fun written(number: String): String {
-        val country = context.getSystemService(TelephonyManager::class.java)?.simCountryIso?.uppercase(Locale.ROOT)?.ifEmpty { null } ?: Locale.getDefault().country
-        return PhoneNumberUtils.formatNumber(number, country) ?: number
-    }
+    private fun written(number: String): String = PhoneNumberUtils.formatNumber(number, country()) ?: number
+
+    /**
+     * A number as [com.macedonga.visor.notify.PhoneContacts] gives it to the glasses, + and the calling code: the SMS store
+     * often keeps it as it was dialled, and the Display finds a chat's picture by it. An email address or a short code stays as it is.
+     */
+    private fun full(number: String): String =
+        if (number.any(Char::isLetter)) number else PhoneNumberUtils.formatNumberToE164(number, country()) ?: number
+
+    private fun country(): String =
+        context.getSystemService(TelephonyManager::class.java)?.simCountryIso?.uppercase(Locale.ROOT)?.ifEmpty { null } ?: Locale.getDefault().country
 
     /** SgError {1 title, 2 message} in a reply's field 6. */
     private fun refused(): ByteArray =
