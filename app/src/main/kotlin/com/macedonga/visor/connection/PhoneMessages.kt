@@ -169,16 +169,16 @@ class PhoneMessages @Inject constructor(
                 listed(c.id, c.numbers, c.messages.firstOrNull()?.time ?: 0L, c.title, c.group, c.id) { c.messages.firstOrNull()?.text.orEmpty() }
             }
             val threads = listed.sortedWith(compareByDescending<Listed> { it.pinned }.thenByDescending { it.date }).take(count)
-            val unread = runCatching { unread() }.onFailure { log.add("Messages: unread counts not read: $it") }.getOrDefault(emptyMap())
+            val unread = runCatching { unread(threads.map { it.id }) }.onFailure { log.add("Messages: unread counts not read: $it") }.getOrDefault(emptyMap())
             var body = Wire.fieldBytes(1, requestId)
             for (t in threads) {
                 // SgThread: 1 id, 2 name, 3 type (1 group), 4 latest message, 5 its time, 6 Participant {1 id}, 7 unread count,
-                // 11 muted, 18 pinned. The Meta app fills the last three for its own chats only.
+                // 11 muted, 18 pinned. The Display shows the last three for no text chat, so the message line says them too.
                 body += Wire.fieldBytes(
                     2,
                     Wire.fieldString(1, t.id) + Wire.fieldString(2, t.name) +
                         (if (t.group) Wire.fieldVarint(3, THREAD_GROUP) else ByteArray(0)) +
-                        Wire.fieldString(4, t.snippet()) + Wire.fieldVarint(5, t.date) +
+                        Wire.fieldString(4, marks(t, unread[t.id]) + t.snippet()) + Wire.fieldVarint(5, t.date) +
                         t.numbers.fold(ByteArray(0)) { acc, a -> acc + Wire.fieldBytes(6, Wire.fieldString(1, person(a).number)) } +
                         (unread[t.id]?.let { Wire.fieldVarint(7, it.toLong()) } ?: ByteArray(0)) +
                         (if (t.muted) Wire.fieldVarint(11, 1) else ByteArray(0)) +
@@ -190,7 +190,7 @@ class PhoneMessages @Inject constructor(
             requests.finish(id, "${threads.size} threads", failed = false, bytes = body.size.toLong())
             log.add("Messages: sent ${threads.size} of $count chats asked for; ${stored.size} in the phone's texts, ${remembered.size} remembered from notifications, ${held.size} of them the same; encrypted RCS ${restrictedAccess()}; ${people.values.count { it.contact }} of ${people.size} people in the contacts, ${people.values.count { it.picture != null }} with a picture${pictured(threads.map { t -> t.numbers.map(::person) })}, ${people.count { it.key != it.value.number }} numbers rewritten; not in the contacts: ${kinds(people.filterValues { !it.contact }.keys)}")
             log.add("Messages: ${threads.count { it.id in unread }} of those chats unread (${threads.sumOf { unread[it.id] ?: 0 }} messages), ${threads.count { it.muted }} muted, ${threads.count { it.pinned }} pinned; " +
-                set.fold({ "${it.size} notification channels, ${threads.count { t -> t.channel != null }} matched to a chat" }, { "notification channels not read: $it" }))
+                set.fold({ "${it.size} notification channels, ${it.count { c -> c.own }} of them for one chat, ${it.count { c -> c.muted }} silent, ${it.count { c -> c.priority }} priority, ${threads.count { t -> t.channel != null }} matched to a chat" }, { "notification channels not read: $it" }))
         } catch (e: Exception) {
             requests.finish(id, "failed: ${e.message}", failed = true)
             log.add("Messages: could not answer the Display: $e")
@@ -509,13 +509,26 @@ class PhoneMessages @Inject constructor(
         if (thread.isNotEmpty()) openedAt.edit().putLong(thread, System.currentTimeMillis()).apply()
     }
 
-    /** How many messages of each thread are unread on the phone and came since the chat was opened on the glasses. */
-    private fun unread(): Map<String, Int> {
+    /** What a chat's line in the list starts with: pinned, muted, and how many messages are unread. */
+    private fun marks(t: Listed, unread: Int?): String =
+        (if (t.pinned) "\uD83D\uDCCC " else "") + (if (t.muted) "\uD83D\uDD15 " else "") + (if (unread != null) "\u25CF $unread \u00B7 " else "")
+
+    /** When the last message went out in [thread]: whoever answers has read what came before. */
+    private fun answeredAt(thread: String): Long {
+        fun last(uri: Uri, box: String, unit: Long) =
+            context.contentResolver.query(uri, arrayOf("date"), "thread_id = ? AND $box = 2", arrayOf(thread), "date DESC")?.use { if (it.moveToFirst()) it.getLong(0) * unit else 0L } ?: 0L
+        return maxOf(last(Telephony.Sms.CONTENT_URI, "type", 1), last(Telephony.Mms.CONTENT_URI, "msg_box", 1000))
+    }
+
+    /** How many messages of each of [threads] are unread on the phone and came since the chat was opened on the glasses or answered. */
+    private fun unread(threads: List<String>): Map<String, Int> {
         val out = HashMap<String, Int>()
+        val seen = HashMap<String, Long>()
+        val listed = threads.toSet()
         fun count(uri: Uri, where: String, unit: Long) = context.contentResolver.query(uri, arrayOf("thread_id", "date"), "read = 0 AND $where", null, null)?.use { c ->
             while (c.moveToNext()) {
                 val thread = c.getLong(0).toString()
-                if (c.getLong(1) * unit > openedAt.getLong(thread, 0)) out[thread] = (out[thread] ?: 0) + 1
+                if (thread in listed && c.getLong(1) * unit > seen.getOrPut(thread) { maxOf(openedAt.getLong(thread, 0), answeredAt(thread)) }) out[thread] = (out[thread] ?: 0) + 1
             }
         }
         count(Telephony.Sms.CONTENT_URI, "type = ${Telephony.Sms.MESSAGE_TYPE_INBOX}", 1)
