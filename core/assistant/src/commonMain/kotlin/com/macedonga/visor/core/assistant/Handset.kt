@@ -18,6 +18,13 @@ interface Handset {
     /** Texts [message] to [who], named as for [call]. */
     suspend fun text(who: String, kind: String, message: String): HandsetDone
 
+    /**
+     * Gives [emoji] to a text in the chat with [who], named as for [call]: the newest that came in, or the newest with the
+     * words [about] in it. Takes the wearer's own away when [remove].
+     */
+    suspend fun react(who: String, kind: String, emoji: String, about: String, remove: Boolean): HandsetDone =
+        HandsetDone("This phone cannot react to texts.", failed = true)
+
     /** The last [count] calls in the phone's call log, newest first; only missed ones when [missed]. */
     suspend fun recentCalls(count: Int, missed: Boolean): HandsetDone
 
@@ -70,6 +77,19 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
                 "text" to text("The message, as the wearer dictated it."),
                 "kind" to text("The number's kind, only when the wearer said it.", "mobile", "home", "work", "other"),
                 required = listOf("to", "text"),
+            ),
+        ),
+        Triple(
+            "react_to_text",
+            "React with an emoji to a text message in the wearer's chat with one person, or take a reaction back. It goes as a " +
+                "text that the other phone may show as a reaction. Not for groups or other chat apps. Never say it went unless this tool says so.",
+            schema(
+                "to" to text("The contact's name as the wearer said it, or the number."),
+                "emoji" to text("The one emoji itself, such as \uD83D\uDC4D for a thumbs up or \u2764\uFE0F for a heart."),
+                "about" to text("Words from the message, only when the wearer means another one than the last they got."),
+                "remove" to prop("boolean", "True to take that reaction back."),
+                "kind" to text("The number's kind, only when the wearer said it.", "mobile", "home", "work", "other"),
+                required = listOf("to", "emoji"),
             ),
         ),
         Triple(
@@ -133,7 +153,7 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
 
     val prompt = if (tools.size == ALL) {
         " On the phone you can also call a contact or a number with call, at once when the wearer asks, and send a " +
-            "text message with send_text. messages reads the chats in the phone's notifications and reply_message answers one. " +
+            "text message with send_text. react_to_text puts an emoji on a text they got. messages reads the chats in the phone's notifications and reply_message answers one. " +
             "recent_calls says who called, find_phone rings the phone, location says where the wearer is, phone_status gives " +
             "the phone's battery and sound mode, calendar reads the wearer's events, weather gives the weather here or in a " +
             "place the wearer names."
@@ -155,6 +175,17 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
                 to.isEmpty() -> ToolResult("no one to text", true) to null
                 message.isEmpty() -> ToolResult("no message; ask the wearer what to say", true) to null
                 else -> acted(handset.text(to, input.optString("kind").trim(), message), "Text", "send_text", to)
+            }
+        }
+        "react_to_text" -> {
+            val to = input.optString("to").trim()
+            val emoji = input.optString("emoji").trim()
+            when {
+                to.isEmpty() -> ToolResult("no one named", true) to null
+                emoji.isEmpty() -> ToolResult("no emoji; ask the wearer which", true) to null
+                else -> acted(
+                    handset.react(to, input.optString("kind").trim(), emoji, input.optString("about").trim(), input.optBoolean("remove")), "React", "send_text", to,
+                )
             }
         }
         "messages" -> messages(input.optString("from").trim()) to null
@@ -231,12 +262,13 @@ internal class HandsetTools(private val handset: Handset, private val messaging:
     }
 
     private companion object {
-        const val ALL = 10
+        const val ALL = 11
 
         // What each tool does, in the prompt's words, for a phone that offers only some.
         val CLAUSES = mapOf(
             "call" to "call a contact or a number with call, at once when the wearer asks",
             "send_text" to "send a text message with send_text",
+            "react_to_text" to "put an emoji on a text they got with react_to_text",
             "messages" to "read the chats in the phone's notifications with messages",
             "reply_message" to "answer one with reply_message",
             "recent_calls" to "say who called with recent_calls",

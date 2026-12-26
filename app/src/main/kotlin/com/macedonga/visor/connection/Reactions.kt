@@ -30,9 +30,12 @@ internal object Reactions {
         }
         val m = ANY.matchEntire(t) ?: return null
         val emoji = m.groupValues[2]
-        if (emoji.length > MAX_EMOJI || emoji.any { it.isLetter() || it.isWhitespace() } || emoji.all { it.code < 0x80 }) return null
+        if (!isEmoji(emoji)) return null
         return target(m.groupValues[4])?.let { Parsed(emoji, it, m.groupValues[1] == "Removed " || m.groupValues[3] != "to") }
     }
+
+    fun isEmoji(text: String): Boolean =
+        text.length in 1..MAX_EMOJI && text.none { it.isLetter() || it.isWhitespace() } && text.any { it.code >= 0x80 }
 
     /** What a reaction names: the quoted text, empty for a photo or video, or null when it is neither. */
     private fun target(about: String): String? =

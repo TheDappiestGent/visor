@@ -395,6 +395,16 @@ class PhoneMessages @Inject constructor(
         return error
     }
 
+    /** The text in the chat with [number] a reaction by voice is for: the newest that came in, or the newest with [about] in it. */
+    fun toReactTo(number: String, about: String): String? {
+        val thread = runCatching { Telephony.Threads.getOrCreateThreadId(context, number) }.getOrNull() ?: return null
+        val all = messagesOf(thread, MAX_MESSAGES) + recentMessages(thread.toString(), thread, listOf(number), MAX_MESSAGES)
+        return all.sortedByDescending { it.date }.firstOrNull { m ->
+            m.text.isNotBlank() && !m.wordOnly && Reactions.parse(m.text) == null &&
+                if (about.isEmpty()) !m.outgoing else m.text.contains(about, ignoreCase = true)
+        }?.text
+    }
+
     /** Notes a text handed to the Messages app that it never shows taking: the likely way one goes missing (#105). */
     private fun watch(thread: String) = scope.launch {
         if (!replies.taken(thread, TAKEN_MS)) log.add("Messages: the Messages app did not show taking the text, it may not have gone")
