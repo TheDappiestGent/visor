@@ -230,21 +230,20 @@ class PhoneMessages @Inject constructor(
             var body = Wire.fieldBytes(1, requestId)
             for (row in rows.asReversed()) {
                 val m = all[row]
-                // SgMessage: 1 id, 2 text, 3 time, 4 the address (the other side's, in or out), 7 attachment, 9 SgMsgAttachment, 12 SgMsgReactions, 19 box, 20 service.
+                // The Display draws no reactions in a text chat (SgMsgReactions, field 12, was sent on 4.1.108): they go under the text.
+                val reactions = given.on[row].orEmpty().entries.groupBy({ it.value }, { it.key }).entries.joinToString("  ") { (emoji, actors) ->
+                    (listOf(emoji) + actors.filter(String::isNotBlank).joinToString(", ") { if (it == ME) ME else names.getOrPut(it) { nameOf(it) } }).joinToString(" ").trim()
+                }
+                val text = listOf(if (m.wordOnly && m.media.isNotEmpty()) "" else m.text, reactions).filter(String::isNotEmpty).joinToString("\n")
+                // SgMessage: 1 id, 2 text, 3 time, 4 the address (the other side's, in or out), 7 attachment, 9 SgMsgAttachment, 19 box, 20 service.
                 body += Wire.fieldBytes(
                     2,
-                    Wire.fieldString(1, m.id) + Wire.fieldString(2, if (m.wordOnly && m.media.isNotEmpty()) "" else m.text) +
+                    Wire.fieldString(1, m.id) + Wire.fieldString(2, text) +
                         Wire.fieldVarint(3, m.date) + Wire.fieldString(4, sender(m.address)) +
                         (if (m.attachment) Wire.fieldVarint(7, 1) else ByteArray(0)) +
                         // SgMsgAttachment: 1 id, 3 type, 4 url, 6 mime type. The Display asks svc9000 for the url as sgmessaging://phone.
                         m.media.fold(ByteArray(0)) { acc, a ->
                             acc + Wire.fieldBytes(9, Wire.fieldString(1, a.uri) + Wire.fieldVarint(3, a.type) + Wire.fieldString(4, a.uri) + Wire.fieldString(6, a.mime))
-                        } +
-                        // SgMsgReactions: 1 the emoji, 2 the names of who gave it.
-                        given.on[row].orEmpty().entries.groupBy({ it.value }, { it.key }).entries.fold(ByteArray(0)) { acc, (emoji, actors) ->
-                            acc + Wire.fieldBytes(12, actors.filter(String::isNotBlank).fold(Wire.fieldString(1, emoji)) { a, who ->
-                                a + Wire.fieldString(2, if (who == ME) ME else names.getOrPut(who) { nameOf(who) })
-                            })
                         } +
                         Wire.fieldString(19, folder(m.box)) + Wire.fieldVarint(20, m.service),
                 )
