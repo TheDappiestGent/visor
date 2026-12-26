@@ -61,6 +61,9 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
     private val prefs = context.getSharedPreferences("phone_actions", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
 
+    /** Whether shuffle is on when an app's shuffle button looks so, as its presses showed. */
+    private val shuffleLooks = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
     private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val notes: SharedFlow<String> = _notes.asSharedFlow()
 
@@ -86,7 +89,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         val first = c.item()
         c.transportControls.skipToNext()
         withTimeoutOrNull(RESUME_WAIT_MS) { while (c.item() == first) delay(POLL_MS) }
-        return played(c.packageName, done.app, c)
+        return played(c.packageName, done.app, c).let { it.copy(playing = "$query, shuffled, now ${it.playing}") }
     }
 
     private suspend fun start(query: String, app: String): PhoneDone {
@@ -162,7 +165,10 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
             }
             c
         }
-        if (playing != null) return played(Tidal.PACKAGE, label, playing)
+        if (playing != null) return played(Tidal.PACKAGE, label, playing).let { d ->
+            // Said with the track, or the answer doubts that it is from there.
+            if (item.kind == "playlists" || item.kind == "albums") d.copy(playing = "the ${item.kind.dropLast(1)} \"${item.name.trim()}\", now ${d.playing}") else d
+        }
         note("$label got $how for \"${item.name}\" and did not start it${if (done.tapToOpen) ", the phone being locked or Visor in the background" else ""}")
         return done.copy(gaveUp = "$label did not start it by itself")
     }
@@ -214,46 +220,62 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
     }
 
     /**
-     * Shuffle in [c]'s app: the session's own mode, which only the compat controller sets, else the shuffle button it
-     * shows in the media controls. Null once the app says it is so, else why not.
+     * Shuffle in [c]'s app: the session's own mode when it takes one, else the shuffle button it shows in the media
+     * controls. Never both: TIDAL has only the button, and its mode reads off whatever it does. Null once done, else why not.
      */
     private suspend fun shuffle(c: MediaController, on: Boolean): String? {
         val label = label(c.packageName)
+        note("Shuffle ${if (on) "on" else "off"} in $label: actions ${c.playbackState?.actions?.toString(16)}, buttons ${c.playbackState?.customActions.orEmpty().map { it.action }}")
+        val takesMode = (c.playbackState?.actions ?: 0L) and PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE != 0L
+        if (!takesMode && c.shuffleButton() != null) return pressShuffle(c, label, on)
         val compat = withContext(Dispatchers.Main) {
             runCatching { MediaControllerCompat(context, MediaSessionCompat.Token.fromToken(c.sessionToken)) }.getOrNull()
-        }
+        } ?: return "$label does not let other apps turn shuffle on or off"
         // The mode is read over a second binder, which comes a moment later.
-        if (compat != null) withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!compat.isSessionReady) delay(POLL_MS) }
-        fun mode() = compat?.takeIf { it.isSessionReady }?.shuffleMode ?: PlaybackStateCompat.SHUFFLE_MODE_INVALID
-        fun known() = mode() != PlaybackStateCompat.SHUFFLE_MODE_INVALID
-        fun isSo() = known() && (mode() != PlaybackStateCompat.SHUFFLE_MODE_NONE) == on
-        suspend fun becomesSo() = withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!isSo()) delay(POLL_MS); true } == true
-        fun buttons() = c.playbackState?.customActions.orEmpty()
-        note(
-            "Shuffle ${if (on) "on" else "off"} in $label: mode ${if (known()) mode().toString() else "not told"}, " +
-                "actions ${c.playbackState?.actions?.toString(16)}, buttons ${buttons().map { "${it.action} (${it.name})" }}, queue of ${c.queue?.size ?: 0}",
-        )
+        withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!compat.isSessionReady) delay(POLL_MS) }
+        fun isSo() = compat.isSessionReady && compat.shuffleMode != PlaybackStateCompat.SHUFFLE_MODE_INVALID &&
+            (compat.shuffleMode != PlaybackStateCompat.SHUFFLE_MODE_NONE) == on
         if (isSo()) return null
-        compat?.transportControls?.setShuffleMode(if (on) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE)
-        if (becomesSo()) return null.also { note("$label took the shuffle mode") }
-        val button = buttons().firstOrNull { "shuffle" in "${it.action} ${it.name}".lowercase() }
-        if (button == null) {
-            note("$label did not take the shuffle mode and shows no shuffle button")
-            return "$label does not let other apps turn shuffle on or off"
+        compat.transportControls.setShuffleMode(if (on) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE)
+        if (withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!isSo()) delay(POLL_MS); true } == true) return null.also { note("$label took the shuffle mode") }
+        note("$label did not take the shuffle mode")
+        return "$label does not let other apps turn shuffle on or off"
+    }
+
+    private fun MediaController.shuffleButton() =
+        playbackState?.customActions.orEmpty().firstOrNull { "shuffle" in "${it.action} ${it.name}".lowercase() }
+
+    /** Presses [c]'s shuffle button until it looks [on]: it only turns shuffle over, and its picture says which way it stands. */
+    private suspend fun pressShuffle(c: MediaController, label: String, on: Boolean): String? {
+        fun look() = c.shuffleButton()?.let { b ->
+            val picture = runCatching { pm.getResourcesForApplication(c.packageName).getResourceEntryName(b.icon) }.getOrDefault(b.icon.toString())
+            "$picture ${b.name}"
+        }.orEmpty()
+        // By the words in the picture's name, else as an earlier press left it.
+        fun stands(look: String): Boolean? {
+            val words = look.lowercase().split(Regex("[^a-z]+"))
+            return if (words.any { it in OFF_WORDS }) false else if (words.any { it in ON_WORDS }) true else shuffleLooks[c.packageName + look]
         }
-        // The button turns it over, and with no mode to read nothing says which way it stands.
-        val looks = buttons().map { "${it.action}${it.name}${it.icon}" }
-        c.transportControls.sendCustomAction(button, button.extras)
-        val changed = withTimeoutOrNull(SHUFFLE_WAIT_MS) {
-            while (!isSo() && (known() || buttons().map { "${it.action}${it.name}${it.icon}" } == looks)) delay(POLL_MS)
-            true
-        } == true
-        note("$label's shuffle button pressed; ${if (isSo()) "shuffle is so" else if (changed) "the button changed" else "nothing changed"}")
-        return when {
-            isSo() -> null
-            changed -> "$label switched shuffle but does not say whether it is on or off now"
-            else -> "$label's shuffle button did nothing"
+        fun order() = c.queue.orEmpty().map { it.description.mediaId ?: it.description.title?.toString() }
+        repeat(2) {
+            val button = c.shuffleButton() ?: return "$label shows no shuffle button now"
+            val look = look()
+            val order = order()
+            if (stands(look) == on) return null.also { note("$label's shuffle button already shows \"$look\"") }
+            c.transportControls.sendCustomAction(button, button.extras)
+            fun reordered() = order.isNotEmpty() && order().let { it.isNotEmpty() && it != order }
+            withTimeoutOrNull(BUTTON_WAIT_MS) { while (look() == look && !reordered()) delay(POLL_MS) }
+            val now = look()
+            note("$label's shuffle button pressed: \"$look\", then \"$now\"; the queue of ${order.size} ${if (reordered()) "has another order" else "kept its order"}")
+            if (now == look) return if (reordered()) null else "$label's shuffle button was pressed, but $label does not show whether it worked"
+            // Its picture says nothing in words: it stood the other way, or it would not have been asked for.
+            if (stands(now) == null) {
+                shuffleLooks[c.packageName + now] = on
+                shuffleLooks[c.packageName + look] = !on
+            }
+            if (stands(now) == on) return null
         }
+        return "$label's shuffle button does not stay ${if (on) "on" else "off"}"
     }
 
     private fun played(pkg: String, label: String, c: MediaController): PhoneDone {
@@ -434,6 +456,9 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         const val POLL_MS = 250L
         const val RESUME_WAIT_MS = 3_000L
         const val SHUFFLE_WAIT_MS = 1_500L
+        const val BUTTON_WAIT_MS = 3_000L
+        val ON_WORDS = setOf("on", "active", "enabled", "selected", "filled", "checked")
+        val OFF_WORDS = setOf("off", "inactive", "disabled", "unselected", "unchecked")
         const val BROWSE_MS = 5_000L
 
         fun simple(name: String) = name.lowercase().filter { it.isLetterOrDigit() }
