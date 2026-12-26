@@ -7,7 +7,6 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.ContactsContract
 import android.provider.ContactsContract.CommonDataKinds.Phone
-import android.util.Log
 import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesContact
@@ -16,6 +15,7 @@ import com.macedonga.visor.core.settings.PushObject
 import com.macedonga.visor.core.settings.TYPE_CONTACT
 import com.macedonga.visor.core.settings.contactObject
 import com.macedonga.visor.core.settings.contactsNamespace
+import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.ui.allows
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -42,6 +42,7 @@ class PhoneContacts @Inject constructor(
     @ApplicationContext private val context: Context,
     private val connection: GlassesConnection,
     private val settings: GlassesSettings,
+    private val log: EventLog,
 ) {
     private val running = Mutex()
     private var pending: Job? = null
@@ -64,7 +65,13 @@ class PhoneContacts @Inject constructor(
         pending?.cancel()
         pending = scope.launch {
             delay(ms)
-            Log.i("Visor", "Contacts: " + sync())
+            // The first minute of a connection is busy, and nothing else would start the sync again.
+            for (attempt in 1..TRIES) {
+                val said = sync()
+                log.add("Contacts: $said")
+                if (said != NO_ANSWER) break
+                delay(RETRY_DELAY_MS)
+            }
         }
     }
 
@@ -73,11 +80,11 @@ class PhoneContacts @Inject constructor(
         if (connection.state.value.link != LinkState.READY) return "not connected"
         val mine = withContext(Dispatchers.IO) { read() }
         val namespace = contactsNamespace("native")
-        val held = (settings.readNamespace(namespace) ?: return "no answer from the glasses").filter { it.type == TYPE_CONTACT && !it.deleted }.associate { it.uri to it.bytes }
+        val held = (settings.readNamespace(namespace) ?: return NO_ANSWER).filter { it.type == TYPE_CONTACT && !it.deleted }.associate { it.uri to it.bytes }
         val changed = mine.map(::contactObject).filter { !held[it.uri].contentEquals(it.data) }
         val gone = held.keys - mine.map { it.id }.toSet()
         val push = changed + gone.map { PushObject(it, TYPE_CONTACT, ByteArray(0), deleted = true) }
-        push.chunked(BATCH).forEach { settings.readNamespace(namespace, it) }
+        push.chunked(BATCH).forEach { if (settings.readNamespace(namespace, it) == null) return NO_ANSWER }
         "${mine.size} on the phone, ${held.size} on the glasses, ${changed.size} sent, ${gone.size} removed"
     }
 
@@ -103,6 +110,9 @@ class PhoneContacts @Inject constructor(
     }
 
     private companion object {
+        const val NO_ANSWER = "no answer from the glasses"
+        const val TRIES = 4
+        const val RETRY_DELAY_MS = 20_000L
         const val FIRST_DELAY_MS = 10_000L
         const val CHANGE_DELAY_MS = 5_000L
         const val BATCH = 100
