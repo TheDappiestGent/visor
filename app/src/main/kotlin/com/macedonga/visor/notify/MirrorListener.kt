@@ -13,7 +13,6 @@ import android.media.session.PlaybackState
 import android.net.Uri
 import android.os.Bundle
 import android.os.PowerManager
-import android.os.Process
 import android.provider.ContactsContract.CommonDataKinds.Phone
 import android.provider.Telephony
 import android.service.notification.NotificationListenerService
@@ -76,9 +75,6 @@ class MirrorListener : NotificationListenerService(), Messaging {
     @Inject
     lateinit var tidal: Tidal
 
-    @Inject
-    lateinit var chatChannels: ChatChannels
-
     // The newest conversation sent to the glasses that its app lets answer.
     @Volatile private var announced: Conversation? = null
 
@@ -101,7 +97,6 @@ class MirrorListener : NotificationListenerService(), Messaging {
 
     override fun onListenerConnected() {
         assistant.messaging = this
-        chatChannels.source = { getNotificationChannels(Telephony.Sms.getDefaultSmsPackage(this), Process.myUserHandle()) }
         val manager = getSystemService(MediaSessionManager::class.java)
         val me = ComponentName(this, MirrorListener::class.java)
         runCatching {
@@ -126,7 +121,6 @@ class MirrorListener : NotificationListenerService(), Messaging {
 
     override fun onListenerDisconnected() {
         if (assistant.messaging === this) assistant.messaging = null
-        chatChannels.source = null
         watcher?.cancel()
         watcher = null
         sessions?.removeOnActiveSessionsChangedListener(onSessions)
@@ -347,7 +341,6 @@ class MirrorListener : NotificationListenerService(), Messaging {
         if (messages.isEmpty()) return
         val title = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.takeIf { group } ?: extras.getCharSequence(Notification.EXTRA_TITLE)
         val id = threadOf(sbn, numbers.singleOrNull(), group)
-        sbn.notification.shortcutId?.let { chatChannels.saw(id, it) }
         recent.remember(id, title?.toString().orEmpty(), group, numbers.toList(), messages)
     }
 

@@ -25,7 +25,6 @@ import com.macedonga.visor.core.session.DataXMessage
 import com.macedonga.visor.core.session.Responder
 import com.macedonga.visor.log.EventLog
 import com.macedonga.visor.log.responderScope
-import com.macedonga.visor.notify.ChatChannels
 import com.macedonga.visor.notify.GlassesNotification
 import com.macedonga.visor.notify.RecentChats
 import com.macedonga.visor.notify.TextReplies
@@ -66,7 +65,6 @@ class PhoneMessages @Inject constructor(
     private val calls: PhoneCalls,
     private val control: PhoneCallControl,
     private val recent: RecentChats,
-    private val channels: ChatChannels,
     private val linkPrompt: LinkPrompt,
     private val glasses: Provider<GlassesConnection>,
 ) : Responder {
@@ -99,15 +97,7 @@ class PhoneMessages @Inject constructor(
         scope.launch {
             when (type) {
                 MT_LOAD_THREADS -> threads(request, reply, connection)
-                MT_LOAD_MESSAGES -> {
-                    opened(request.bytes(4).decodeToString())
-                    messages(request, reply, connection)
-                }
-                MT_MARK_READ -> {
-                    // MarkAsReadRequest {2 request id, 3 thread id}: MarkAsReadResponse {1, 2 status}.
-                    opened(request.bytes(3).decodeToString())
-                    connection.send(reply, Wire.fieldBytes(1, request.bytes(2)) + Wire.fieldVarint(2, READ_SUCCESS), messageType = MT_MARK_READ_REPLY)
-                }
+                MT_LOAD_MESSAGES -> messages(request, reply, connection)
                 MT_OUTGOING -> send(request, reply, connection, chat)
                 MT_REACT -> react(request, reply, connection)
             }
@@ -143,54 +133,38 @@ class PhoneMessages @Inject constructor(
                 return requests.finish(id, "SMS not allowed", failed = true)
             }
             val count = request.varint(3).toInt().takeIf { it > 0 } ?: DEFAULT_THREADS
-            val set = channels.read()
-            val chats = set.getOrDefault(emptyList())
-            // A pinned chat is listed however old it is.
-            val stored = conversations(if (chats.any { it.priority }) maxOf(count, PIN_DEPTH) else count, null)
+            val stored = conversations(count, null)
             val remembered = recent.chats()
             val matches = stored.associate { it.id to rememberedFor(it.id.toString(), it.addresses, remembered) }
             val held = matches.values.filterNotNull().map { it.id }.toSet()
-            val people = HashMap<String, Person>()
-            fun person(number: String) = people.getOrPut(number) { personOf(number) }
-            fun listed(id: String, numbers: List<String>, date: Long, title: String, group: Boolean, conversation: String, snippet: () -> String): Listed {
-                val names = numbers.map { person(it).name }
-                val name = if (group && title.isNotBlank()) title else names.joinToString(", ").ifEmpty { title }
-                return Listed(id, numbers, date, name, group, chats.firstOrNull { it.isFor(conversation, name, names, numbers) }, snippet)
-            }
             // The remembered chats the store does not hold, by thread id or by who is in them. One it holds shows its newest
             // message, which may be an RCS one the store hides.
             val listed = stored.map { t ->
-                val match = matches[t.id]
-                val newest = match?.messages?.firstOrNull()?.takeIf { it.time > t.date }
-                listed(t.id.toString(), t.addresses, newest?.time ?: t.date, "", t.addresses.size > 1, match?.id ?: t.id.toString()) {
-                    newest?.text ?: t.snippet.ifBlank { messagesOf(t.id, 1).firstOrNull()?.text.orEmpty() }
-                }
+                val newest = matches[t.id]?.messages?.firstOrNull()?.takeIf { it.time > t.date }
+                val snippet = newest?.text ?: t.snippet.ifBlank { messagesOf(t.id, 1).firstOrNull()?.text.orEmpty() }
+                Listed(t.id.toString(), t.addresses, newest?.time ?: t.date, snippet, "", t.addresses.size > 1)
             } + remembered.filter { it.id !in held }.map { c ->
-                listed(c.id, c.numbers, c.messages.firstOrNull()?.time ?: 0L, c.title, c.group, c.id) { c.messages.firstOrNull()?.text.orEmpty() }
+                Listed(c.id, c.numbers, c.messages.firstOrNull()?.time ?: 0L, c.messages.firstOrNull()?.text.orEmpty(), c.title, c.group)
             }
-            val threads = listed.sortedWith(compareByDescending<Listed> { it.pinned }.thenByDescending { it.date }).take(count)
-            val unread = runCatching { unread(threads.map { it.id }) }.onFailure { log.add("Messages: unread counts not read: $it") }.getOrDefault(emptyMap())
+            val threads = listed.sortedByDescending { it.date }.take(count)
+            val people = HashMap<String, Person>()
+            fun person(number: String) = people.getOrPut(number) { personOf(number) }
             var body = Wire.fieldBytes(1, requestId)
             for (t in threads) {
-                // SgThread: 1 id, 2 name, 3 type (1 group), 4 latest message, 5 its time, 6 Participant {1 id}, 7 unread count,
-                // 11 muted, 18 pinned. The Display shows the last three for no text chat, so the message line says them too.
+                val name = if (t.group && t.title.isNotBlank()) t.title else (t.numbers.joinToString(", ") { a -> person(a).name }.ifEmpty { t.title })
+                // SgThread: 1 id, 2 name, 3 type (1 group), 4 latest message, 5 its time, 6 Participant {1 id}.
                 body += Wire.fieldBytes(
                     2,
-                    Wire.fieldString(1, t.id) + Wire.fieldString(2, t.name) +
+                    Wire.fieldString(1, t.id) + Wire.fieldString(2, name) +
                         (if (t.group) Wire.fieldVarint(3, THREAD_GROUP) else ByteArray(0)) +
-                        Wire.fieldString(4, marks(t, unread[t.id]) + t.snippet()) + Wire.fieldVarint(5, t.date) +
-                        t.numbers.fold(ByteArray(0)) { acc, a -> acc + Wire.fieldBytes(6, Wire.fieldString(1, person(a).number)) } +
-                        (unread[t.id]?.let { Wire.fieldVarint(7, it.toLong()) } ?: ByteArray(0)) +
-                        (if (t.muted) Wire.fieldVarint(11, 1) else ByteArray(0)) +
-                        (if (t.pinned) Wire.fieldVarint(18, 1) else ByteArray(0)),
+                        Wire.fieldString(4, t.snippet) + Wire.fieldVarint(5, t.date) +
+                        t.numbers.fold(ByteArray(0)) { acc, a -> acc + Wire.fieldBytes(6, Wire.fieldString(1, person(a).number)) },
                 )
             }
             body += Wire.fieldVarint(3, threads.maxOfOrNull { it.date } ?: 0)
             answer(mux, reply, MT_LOAD_THREADS, body, request.varint(5) != 0L)
             requests.finish(id, "${threads.size} threads", failed = false, bytes = body.size.toLong())
             log.add("Messages: sent ${threads.size} of $count chats asked for; ${stored.size} in the phone's texts, ${remembered.size} remembered from notifications, ${held.size} of them the same; encrypted RCS ${restrictedAccess()}; ${people.values.count { it.contact }} of ${people.size} people in the contacts, ${people.values.count { it.picture != null }} with a picture${pictured(threads.map { t -> t.numbers.map(::person) })}, ${people.count { it.key != it.value.number }} numbers rewritten; not in the contacts: ${kinds(people.filterValues { !it.contact }.keys)}")
-            log.add("Messages: ${threads.count { it.id in unread }} of those chats unread (${threads.sumOf { unread[it.id] ?: 0 }} messages), ${threads.count { it.muted }} muted, ${threads.count { it.pinned }} pinned; " +
-                set.fold({ "${it.size} notification channels, ${it.count { c -> c.own }} of them for one chat, ${it.count { c -> c.muted }} silent, ${it.count { c -> c.priority }} priority, ${threads.count { t -> t.channel != null }} matched to a chat" }, { "notification channels not read: $it" }) + phoneMarks())
         } catch (e: Exception) {
             requests.finish(id, "failed: ${e.message}", failed = true)
             log.add("Messages: could not answer the Display: $e")
@@ -506,57 +480,7 @@ class PhoneMessages @Inject constructor(
     private class Conversation(val id: Long, val date: Long, val addresses: List<String>, val snippet: String)
 
     /** A thread for the list: from the store, or a remembered chat (its id is the notification's thread). */
-    private class Listed(
-        val id: String, val numbers: List<String>, val date: Long, val name: String, val group: Boolean, val channel: ChatChannels.Chat?, val snippet: () -> String,
-    ) {
-        val muted get() = channel?.muted == true
-        val pinned get() = channel?.priority == true
-    }
-
-    // When each chat was last opened on the glasses. Only the default SMS app may mark a text read, so the phone keeps its own count.
-    private val openedAt by lazy { context.getSharedPreferences("chats_opened", Context.MODE_PRIVATE) }
-
-    private fun opened(thread: String) {
-        if (thread.isNotEmpty()) openedAt.edit().putLong(thread, System.currentTimeMillis()).apply()
-    }
-
-    /** Pin and mute columns a phone maker may add to Android's thread list, and how many chats have each set: for the event log. */
-    private fun phoneMarks(): String = runCatching {
-        context.contentResolver.query(CONVERSATIONS, null, null, null, null)?.use { c ->
-            val columns = c.columnNames.filter { it.contains("pin", true) || it.contains("mute", true) }
-            val set = IntArray(columns.size)
-            while (c.moveToNext()) columns.forEachIndexed { i, name -> if (c.getLong(c.getColumnIndexOrThrow(name)) != 0L) set[i]++ }
-            "; the phone's thread list has " + columns.indices.joinToString(", ") { "${columns[it]} on ${set[it]}" }.ifEmpty { "no pin or mute column" }
-        }.orEmpty()
-    }.getOrElse { "; the phone's thread list columns not read: $it" }
-
-    /** What a chat's line in the list starts with: pinned, muted, and how many messages are unread. */
-    private fun marks(t: Listed, unread: Int?): String =
-        (if (t.pinned) "\uD83D\uDCCC " else "") + (if (t.muted) "\uD83D\uDD15 " else "") + (if (unread != null) "\u25CF $unread \u00B7 " else "")
-
-    /** When the last message went out in [thread]: whoever answers has read what came before. */
-    private fun answeredAt(thread: String): Long {
-        fun last(uri: Uri, box: String, unit: Long) =
-            context.contentResolver.query(uri, arrayOf("date"), "thread_id = ? AND $box = 2", arrayOf(thread), "date DESC")?.use { if (it.moveToFirst()) it.getLong(0) * unit else 0L } ?: 0L
-        return maxOf(last(Telephony.Sms.CONTENT_URI, "type", 1), last(Telephony.Mms.CONTENT_URI, "msg_box", 1000))
-    }
-
-    /** How many messages of each of [threads] are unread on the phone and came since the chat was opened on the glasses or answered. */
-    private fun unread(threads: List<String>): Map<String, Int> {
-        val out = HashMap<String, Int>()
-        val seen = HashMap<String, Long>()
-        val listed = threads.toSet()
-        fun count(uri: Uri, where: String, unit: Long) = context.contentResolver.query(uri, arrayOf("thread_id", "date"), "read = 0 AND $where", null, null)?.use { c ->
-            while (c.moveToNext()) {
-                val thread = c.getLong(0).toString()
-                if (thread in listed && c.getLong(1) * unit > seen.getOrPut(thread) { maxOf(openedAt.getLong(thread, 0), answeredAt(thread)) }) out[thread] = (out[thread] ?: 0) + 1
-            }
-        }
-        count(Telephony.Sms.CONTENT_URI, "type = ${Telephony.Sms.MESSAGE_TYPE_INBOX}", 1)
-        // Delivery and read reports are filed in the inbox too. An MMS keeps its date in seconds.
-        count(Telephony.Mms.CONTENT_URI, "msg_box = ${Telephony.Mms.MESSAGE_BOX_INBOX} AND (m_type IS NULL OR m_type NOT IN ($PDU_DELIVERY, $PDU_READ))", 1000)
-        return out
-    }
+    private class Listed(val id: String, val numbers: List<String>, val date: Long, val snippet: String, val title: String, val group: Boolean)
 
     /** Recipient ids to addresses, from Android's canonical-addresses table. */
     private fun canonical(): Map<Long, String> {
@@ -743,19 +667,13 @@ class PhoneMessages @Inject constructor(
         private const val MT_OUTGOING = 8
         private const val MT_LOAD_CALL_LOG = 11
         private const val MT_CHUNK = 32
-        private const val MT_MARK_READ = 16
-        private const val MT_MARK_READ_REPLY = 17
-        private const val READ_SUCCESS = 4L
         private const val MT_REACT = 50
         private const val MT_REACT_REPLY = 51
         private const val REACTION_DEPTH = 20
         private const val MAX_LOGGED = 3
         // The wearer among who reacted, as the Meta app names them.
         private const val ME = "You"
-        private const val PIN_DEPTH = 100
-        private const val PDU_DELIVERY = 134
-        private const val PDU_READ = 136
-        private val SERVED = setOf(MT_LOAD_THREADS, MT_LOAD_MESSAGES, MT_OUTGOING, MT_MARK_READ, MT_REACT)
+        private val SERVED = setOf(MT_LOAD_THREADS, MT_LOAD_MESSAGES, MT_OUTGOING, MT_REACT)
         // The types the Meta app reads WhatsApp's RPC envelope on.
         private val RPC_TYPES = setOf(1, 2, 8, 16, 44, 50, 52)
         private const val RPC_MIGRATION_INTENT = 28L
