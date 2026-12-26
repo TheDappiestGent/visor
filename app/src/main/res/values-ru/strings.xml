@@ -426,6 +426,8 @@
     <string name="meta_ai_previous">Предыдущий трек</string>
     <string name="meta_ai_stop">Стоп</string>
     <string name="meta_ai_restart">Сначала</string>
+    <string name="meta_ai_shuffle_on">Перемешивание включено</string>
+    <string name="meta_ai_shuffle_off">Перемешивание выключено</string>
     <string name="meta_ai_hyperlapse">Снять гиперлапс</string>
     <string name="meta_ai_memories">Память</string>
     <string name="memories_empty">Пока ничего не запомнено</string>

@@ -1312,6 +1312,8 @@ class Assistant(
         val words = f[2].asStruct()[3].asText().trim()
         if (interaction in l.claimed || words.isEmpty() || isWakeWordOnly(words)) return
         say("The glasses did a question of ${words.length} characters themselves")
+        // Theirs goes out as Bluetooth's shuffle setting, which an app with only a shuffle button never hears.
+        shuffleAsked(words)?.let { control -> phone?.takeIf { it.offers("media_control") }?.let { scope.launch { it.control(control) } } }
         val turn = claimTyped(l, interaction, words)
         if (turn != null) return update(turn) { it.copy(problem = ON_GLASSES) }
         record(TurnRecord(interaction, currentTimeMillis(), words, problem = ON_GLASSES))
@@ -3423,6 +3425,17 @@ private fun List<ToolAction>.asAnswer() = joinToString { it.what }
 
 /** A turn whose diary answer is only its actions' names. */
 val TurnRecord.onlyActed: Boolean get() = actions.isNotEmpty() && answer == actions.asAnswer()
+
+/** The shuffle [words] ask for, in English; null when they ask for none. */
+private fun shuffleAsked(words: String): MediaControl? {
+    val all = words.lowercase().split(Regex("[^a-z]+")).toSet()
+    if ("shuffle" !in all && "shuffling" !in all) return null
+    return when {
+        all.any { it in setOf("off", "stop", "disable", "don") } -> MediaControl.SHUFFLE_OFF
+        all.any { it in setOf("on", "start", "enable") } -> MediaControl.SHUFFLE_ON
+        else -> null
+    }
+}
 
 /** What the glasses understand as pausing, resuming or skipping what plays. */
 private val MEDIA_CONTROLS = mapOf(

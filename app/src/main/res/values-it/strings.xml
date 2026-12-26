@@ -404,6 +404,8 @@
     <string name="meta_ai_previous">Brano precedente</string>
     <string name="meta_ai_stop">Ferma</string>
     <string name="meta_ai_restart">Dall\'inizio</string>
+    <string name="meta_ai_shuffle_on">Riproduzione casuale attiva</string>
+    <string name="meta_ai_shuffle_off">Riproduzione casuale disattivata</string>
     <string name="meta_ai_hyperlapse">Registra hyperlapse</string>
     <string name="meta_ai_memories">Ricordi</string>
     <string name="memories_empty">Ancora nessun ricordo</string>

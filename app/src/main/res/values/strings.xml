@@ -406,6 +406,8 @@
     <string name="meta_ai_previous">Previous track</string>
     <string name="meta_ai_stop">Stop</string>
     <string name="meta_ai_restart">Start over</string>
+    <string name="meta_ai_shuffle_on">Shuffle on</string>
+    <string name="meta_ai_shuffle_off">Shuffle off</string>
     <string name="meta_ai_hyperlapse">Record hyperlapse</string>
     <string name="meta_ai_memories">Memories</string>
     <string name="memories_empty">No memories yet</string>
