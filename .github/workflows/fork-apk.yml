@@ -15,8 +15,8 @@ concurrency:
 
 env:
   # Raise both for each build that goes on a phone.
-  VISOR_VERSION_NAME: 4.1.113
-  VISOR_VERSION_CODE: 4010113
+  VISOR_VERSION_NAME: 4.1.114
+  VISOR_VERSION_CODE: 4010114
 
 jobs:
   apk:

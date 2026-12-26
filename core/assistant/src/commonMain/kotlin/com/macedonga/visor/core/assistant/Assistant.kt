@@ -253,11 +253,13 @@ class Assistant(
                 if ((l.foreign || micInteraction !in l.answered) && !isWakeWordOnly(text.trim())) words += text
                 scope.launch {
                     val interaction = l.partnerInteraction(micInteraction)
+                    // Heard before the answer went, these words are the question, however fast the model answers it.
+                    val beforeAnswer = interaction !in l.answered
                     if (interaction !in l.partnerTurns) delay(OWN_RECOGNITION_GRACE_MS)
                     if (interaction in l.closed) return@launch
                     when {
                         // The question itself, which the glasses recognised and sent as ev57.
-                        interaction in l.claimed && interaction !in l.answered -> Unit
+                        interaction in l.claimed && (beforeAnswer || interaction !in l.answered) -> Unit
                         // After an answer: a follow-up, a sub-interaction of its own as the server opens one.
                         interaction in l.answered -> {
                             val sub = Uuid.random().toString()
@@ -2017,9 +2019,7 @@ class Assistant(
             modelJpeg(bytes)?.let {
                 say("The photo had come just before the question on svc53, ${bytes.size / 1000} KB; ev65 named " +
                     if (l.photoOf == interaction) "this question" else "\"${l.photoOf}\", not $interaction")
-                // The Display spoke an answer to such a question only when it had been asked for the photo (ev73).
                 l.unnamedPhoto.add(interaction)
-                l.m0?.let { m0 -> askForPhoto(l, m0, interaction) }
                 return it
             }
             say("The photo from just before the question, ${bytes.size / 1000} KB on svc53, is not an image I can read: ${hex(bytes)}")
@@ -2186,12 +2186,17 @@ class Assistant(
         if (text.isNotEmpty() && interaction in l.unnamedPhoto) scope.launch { sendUntilSpoken(l, m0, interaction, events, spoke) }
     }
 
-    /** The Display can stay silent on an answer about a photo: [events] go again until it says it speaks (ev416). */
+    /**
+     * The Display drops an answer that comes soon after such a photo, and speaks the same one sent again: [events] go
+     * until it says it speaks (ev416).
+     */
     private suspend fun sendUntilSpoken(l: Link, m0: Int, interaction: String, events: List<ByteArray>, spoke: Int) {
         fun over() = link !== l || interaction in l.closed || l.spoke != spoke
         for (again in 1..ANSWER_AGAIN) {
             delay(SPEAKING_WAIT_MS)
             if (over()) return
+            // Its part is unproven: both answers that were spoken when sent again had it.
+            if (again == ASK_PHOTO_AT) askForPhoto(l, m0, interaction)
             say("The glasses have not begun to speak (no ev416): sending the answer again, $again of $ANSWER_AGAIN")
             for (event in events) {
                 if (runCatching { sendNetEvent(l, m0, event) }.isFailure) return
@@ -2584,8 +2589,9 @@ class Assistant(
         const val EARLY_IMAGE_MS = 10_000L
         const val UNNAMED_PHOTO_MS = 10_000L
         // The glasses report that they speak within about 1 s of an answer.
-        const val SPEAKING_WAIT_MS = 4_000L
-        const val ANSWER_AGAIN = 2
+        const val SPEAKING_WAIT_MS = 1_500L
+        const val ANSWER_AGAIN = 7
+        const val ASK_PHOTO_AT = 5
         const val EARLY_MAX_BYTES = 2_000_000L
         // The glasses' OCR (ev65) follows the question within about 1.2 s.
         const val OCR_WAIT_MS = 2_500L
