@@ -86,6 +86,8 @@ Display:
   pack on airship `language_resource` turns nothing on.
 - Each Meta `/login` exchange ends the older sessions. Keep one token per run.
 - With an Android phone the music screen ignores AVRCP cover art. The cover comes only over svc9012.
+- Playlists on svc9012: 8 asks for Spotify's, answered 9 and then 10 per cover; 12 names a partner, answered 13 and 14. Meta's app
+  answers only 8. Covers are JPEGs as base64 text.
 - The Phone app's recent calls wait on svc70 type 11, once per provider. svc11006 does not fill them.
 
 ## Build
