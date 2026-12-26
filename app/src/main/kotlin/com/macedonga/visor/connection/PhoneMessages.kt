@@ -190,7 +190,7 @@ class PhoneMessages @Inject constructor(
             requests.finish(id, "${threads.size} threads", failed = false, bytes = body.size.toLong())
             log.add("Messages: sent ${threads.size} of $count chats asked for; ${stored.size} in the phone's texts, ${remembered.size} remembered from notifications, ${held.size} of them the same; encrypted RCS ${restrictedAccess()}; ${people.values.count { it.contact }} of ${people.size} people in the contacts, ${people.values.count { it.picture != null }} with a picture${pictured(threads.map { t -> t.numbers.map(::person) })}, ${people.count { it.key != it.value.number }} numbers rewritten; not in the contacts: ${kinds(people.filterValues { !it.contact }.keys)}")
             log.add("Messages: ${threads.count { it.id in unread }} of those chats unread (${threads.sumOf { unread[it.id] ?: 0 }} messages), ${threads.count { it.muted }} muted, ${threads.count { it.pinned }} pinned; " +
-                set.fold({ "${it.size} notification channels, ${it.count { c -> c.own }} of them for one chat, ${it.count { c -> c.muted }} silent, ${it.count { c -> c.priority }} priority, ${threads.count { t -> t.channel != null }} matched to a chat" }, { "notification channels not read: $it" }))
+                set.fold({ "${it.size} notification channels, ${it.count { c -> c.own }} of them for one chat, ${it.count { c -> c.muted }} silent, ${it.count { c -> c.priority }} priority, ${threads.count { t -> t.channel != null }} matched to a chat" }, { "notification channels not read: $it" }) + phoneMarks())
         } catch (e: Exception) {
             requests.finish(id, "failed: ${e.message}", failed = true)
             log.add("Messages: could not answer the Display: $e")
@@ -508,6 +508,16 @@ class PhoneMessages @Inject constructor(
     private fun opened(thread: String) {
         if (thread.isNotEmpty()) openedAt.edit().putLong(thread, System.currentTimeMillis()).apply()
     }
+
+    /** Pin and mute columns a phone maker may add to Android's thread list, and how many chats have each set: for the event log. */
+    private fun phoneMarks(): String = runCatching {
+        context.contentResolver.query(CONVERSATIONS, null, null, null, null)?.use { c ->
+            val columns = c.columnNames.filter { it.contains("pin", true) || it.contains("mute", true) }
+            val set = IntArray(columns.size)
+            while (c.moveToNext()) columns.forEachIndexed { i, name -> if (c.getLong(c.getColumnIndexOrThrow(name)) != 0L) set[i]++ }
+            "; the phone's thread list has " + columns.indices.joinToString(", ") { "${columns[it]} on ${set[it]}" }.ifEmpty { "no pin or mute column" }
+        }.orEmpty()
+    }.getOrElse { "; the phone's thread list columns not read: $it" }
 
     /** What a chat's line in the list starts with: pinned, muted, and how many messages are unread. */
     private fun marks(t: Listed, unread: Int?): String =
