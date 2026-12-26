@@ -404,6 +404,8 @@
     <string name="meta_ai_previous">Pista anterior</string>
     <string name="meta_ai_stop">Detener</string>
     <string name="meta_ai_restart">Empezar de nuevo</string>
+    <string name="meta_ai_shuffle_on">Reproducción aleatoria activada</string>
+    <string name="meta_ai_shuffle_off">Reproducción aleatoria desactivada</string>
     <string name="meta_ai_hyperlapse">Grabar hyperlapse</string>
     <string name="meta_ai_memories">Recuerdos</string>
     <string name="memories_empty">Aún no hay recuerdos</string>
@@ -1279,6 +1281,11 @@
     <string name="spotify_client_id">ID de cliente</string>
     <string name="spotify_client_secret">Secreto de cliente</string>
     <string name="youtube_music_api_key">Clave API</string>
+    <string name="tidal_account">Cuenta de TIDAL</string>
+    <string name="tidal_sign_in">Iniciar sesión</string>
+    <string name="tidal_sign_out">Cerrar sesión</string>
+    <string name="tidal_waiting">Reintentar</string>
+    <string name="tidal_how">Crea una app en developer.tidal.com. Dale la dirección de redirección %1$s y los ámbitos user.read, search.read, playlists.read y collection.read, y escribe aquí su Client ID.</string>
     <string name="phone_steady">Estabilización en el móvil</string>
     <string name="toolkit_channel">Configuración de las gafas para apps</string>
     <string name="toolkit_notification">Configurando tus gafas para apps</string>

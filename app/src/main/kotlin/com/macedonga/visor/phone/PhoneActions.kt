@@ -64,6 +64,7 @@ class PhoneActions @Inject constructor(
     @ApplicationContext private val context: Context,
     private val spotify: SpotifySearch,
     private val youtubeMusic: YouTubeMusicSearch,
+    private val tidal: Tidal,
 ) : Phone {
     private val pm = context.packageManager
     private val listener = ComponentName(context, MirrorListener::class.java)
@@ -147,6 +148,13 @@ class PhoneActions @Inject constructor(
             note("Playing ${track.name} in $label")
             return PhoneDone(label, playing = track.name)
         }
+        // TIDAL finds it itself. Behind a locked screen its link may wait for a tap: the ways below need none.
+        var waits: PhoneDone? = null
+        if (pkg == Tidal.PACKAGE && query.isNotEmpty() && tidal.ready) tidal.find(query)?.let { item ->
+            val done = playTidal(item)
+            if (done.failure == null && !done.tapToOpen) return done
+            waits = done.takeIf { it.tapToOpen }
+        }
         // The step that did not play it, for the answer.
         var gaveUp = ""
         // Its session when it has one; then its media browser service, which an app may refuse to an app it does not know.
@@ -168,6 +176,7 @@ class PhoneActions @Inject constructor(
                 main.post { browser.disconnect() }
             }
         }
+        waits?.let { return it }
         // Then the app itself, opened on the search.
         val search = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg)
             .putExtra(SearchManager.QUERY, query)
@@ -210,6 +219,34 @@ class PhoneActions @Inject constructor(
                 pm.getResourcesForApplication(info.activityInfo.applicationInfo, Configuration().apply { setLocale(Locale.ENGLISH) }).getString(name)
             }.getOrDefault(label)
         }
+    }
+
+    /** Opens [item] in the TIDAL app by its link and waits for it to play there; a link that only opened it says so. */
+    private suspend fun playTidal(item: TidalItem): PhoneDone {
+        val label = label(Tidal.PACKAGE)
+        val link = item.links.map { Intent(Intent.ACTION_VIEW, Uri.parse(it)).setPackage(Tidal.PACKAGE) }
+            .firstOrNull { pm.resolveActivity(it, PackageManager.MATCH_DEFAULT_ONLY) != null }
+            ?: return PhoneDone(label, "the TIDAL app is not on the phone, or does not open its links")
+        fun session() = sessions()?.firstOrNull { it.packageName == Tidal.PACKAGE }
+        val before = session()?.takeIf { it.playing() }?.item()
+        val done = open(link, PLAY_ID, context.getString(R.string.phone_play, item.name), label)
+        if (done.failure != null) return done
+        prefs.edit().putString(LAST, Tidal.PACKAGE).apply()
+        val how = if (link.dataString == item.links.last()) "its page" else "its autoplay link"
+        val playing = withTimeoutOrNull(OPEN_WAIT_MS) {
+            var c: MediaController? = null
+            while (c == null) {
+                delay(POLL_MS)
+                c = session()?.takeIf { it.playing() && (before == null || it.item() != before) }
+            }
+            c
+        }
+        if (playing != null) return played(Tidal.PACKAGE, label, playing).let { d ->
+            // Said with the track, or the answer doubts that it is from there.
+            if (item.kind == "playlists" || item.kind == "albums") d.copy(playing = "the ${item.kind.dropLast(1)} \"${item.name.trim()}\", now ${d.playing}") else d
+        }
+        note("$label got $how and did not start it${if (done.tapToOpen) ", the phone being locked or Visor in the background" else ""}")
+        return done.copy(gaveUp = "$label did not start it by itself")
     }
 
     override suspend fun control(control: MediaControl): PhoneDone {
@@ -326,6 +363,8 @@ class PhoneActions @Inject constructor(
 
     private fun played(pkg: String, label: String, c: MediaController): PhoneDone {
         prefs.edit().putString(LAST, pkg).apply()
+        // It plays, so nothing waits for a tap.
+        context.getSystemService(NotificationManager::class.java).cancel(PLAY_ID)
         val d = c.metadata?.description
         val what = listOfNotNull(d?.title, d?.subtitle).filter { it.isNotBlank() }.joinToString(" · ")
         note("$label plays ${what.ifEmpty { "something" }}")
@@ -460,6 +499,7 @@ class PhoneActions @Inject constructor(
         return sessions?.firstOrNull { it.playing() }?.packageName
             ?: sessions?.firstOrNull()?.packageName
             ?: prefs.getString(LAST, null)?.takeIf { it in apps }
+            ?: Tidal.PACKAGE.takeIf { tidal.ready && it in apps }
             ?: apps.singleOrNull()
     }
 
@@ -543,6 +583,7 @@ class PhoneActions @Inject constructor(
         const val MAX_CHOICES = 6
         const val LAST = "last_player"
         const val PLAY_WAIT_MS = 6_000L
+        const val OPEN_WAIT_MS = 8_000L
         const val POLL_MS = 250L
         const val RESUME_WAIT_MS = 3_000L
         const val SHUFFLE_WAIT_MS = 1_500L

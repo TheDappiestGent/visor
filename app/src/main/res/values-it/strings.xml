@@ -1324,6 +1324,11 @@
     <string name="spotify_client_id">Client ID</string>
     <string name="spotify_client_secret">Client secret</string>
     <string name="youtube_music_api_key">Chiave API</string>
+    <string name="tidal_account">Account TIDAL</string>
+    <string name="tidal_sign_in">Accedi</string>
+    <string name="tidal_sign_out">Esci</string>
+    <string name="tidal_waiting">Riprova</string>
+    <string name="tidal_how">Crea un\'app su developer.tidal.com. Assegnale l\'indirizzo di reindirizzamento %1$s e gli ambiti user.read, search.read, playlists.read e collection.read, poi inserisci qui il suo Client ID.</string>
     <string name="phone_steady">Stabilizzazione sul telefono</string>
     <string name="keep_on_glasses">Lascia foto e video sugli occhiali</string>
     <string name="confirm_on_display">Conferma chiamate e messaggi sul Display</string>

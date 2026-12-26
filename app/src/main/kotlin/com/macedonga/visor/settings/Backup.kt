@@ -45,6 +45,7 @@ import com.macedonga.visor.outside.NetworkClient
 import com.macedonga.visor.outside.NetworkClients
 import com.macedonga.visor.pairs.Pairs
 import com.macedonga.visor.phone.SpotifySearch
+import com.macedonga.visor.phone.Tidal
 import com.macedonga.visor.phone.YouTubeMusicSearch
 import com.macedonga.visor.update.Updates
 import dagger.hilt.android.lifecycle.HiltViewModel
@@ -94,6 +95,7 @@ class Backups @Inject constructor(
     private val toolkit: ToolkitStore,
     private val spotify: SpotifySearch,
     private val youtubeMusic: YouTubeMusicSearch,
+    private val tidal: Tidal,
     private val developer: DeveloperMode,
     private val networkClients: NetworkClients,
     private val pairs: Pairs,
@@ -212,6 +214,9 @@ class Backups @Inject constructor(
         if (youtubeMusic.apiKey.isNotEmpty()) {
             creds.put("youtubeMusic", JSONObject().put("apiKey", youtubeMusic.apiKey))
         }
+
+        // The Client ID only: a sign-in is one tap away.
+        if (tidal.clientId.isNotEmpty()) creds.put("tidal", JSONObject().put("clientId", tidal.clientId))
 
         creds.put(
             "developer",
@@ -461,6 +466,8 @@ class Backups @Inject constructor(
         creds.optJSONObject("youtubeMusic")?.let { y ->
             if (y.has("apiKey")) youtubeMusic.apiKey = y.optString("apiKey")
         }
+
+        creds.optJSONObject("tidal")?.optString("clientId")?.takeIf { it.isNotBlank() }?.let { tidal.clientId = it }
 
         creds.optJSONObject("developer")?.let { d ->
             val token = d.optString("token")

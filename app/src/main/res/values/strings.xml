@@ -1333,6 +1333,12 @@
     <string name="spotify_client_secret">Client secret</string>
     <string name="youtube_music_title" translatable="false">YouTube Music</string>
     <string name="youtube_music_api_key">API key</string>
+    <string name="tidal_title" translatable="false">TIDAL</string>
+    <string name="tidal_account">TIDAL account</string>
+    <string name="tidal_sign_in">Sign in</string>
+    <string name="tidal_sign_out">Sign out</string>
+    <string name="tidal_waiting">Try again</string>
+    <string name="tidal_how">Create an app at developer.tidal.com. Give it the redirect address %1$s and the scopes user.read, search.read, playlists.read and collection.read, then enter its Client ID here.</string>
     <string name="phone_steady">Phone stabilization</string>
     <string name="keep_on_glasses">Keep photos and videos on the glasses</string>
     <string name="confirm_on_display">Confirm calls and texts on the Display</string>

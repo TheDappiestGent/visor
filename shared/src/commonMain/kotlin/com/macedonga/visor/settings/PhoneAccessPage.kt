@@ -20,6 +20,7 @@ import com.macedonga.visor.res.*
 import com.macedonga.visor.res.Res
 import com.macedonga.visor.ui.VisorIcons
 import com.macedonga.visor.ui.stringResource
+import kotlinx.coroutines.flow.StateFlow
 import org.jetbrains.compose.resources.StringResource
 
 /** One thing Visor asks of the phone, as the phone reads it now: [steps] says how to unblock it where the phone blocks it. */
@@ -45,6 +46,19 @@ interface YouTubeMusicKeys {
     var apiKey: String
 }
 
+/** The sign-in to TIDAL: [problem] is why the last one failed. */
+data class TidalState(val signedIn: Boolean = false, val busy: Boolean = false, val problem: String? = null)
+
+/** TIDAL through the person's own app there: its Client ID and the sign-in. */
+interface TidalAccount {
+    var clientId: String
+    val redirect: String
+    val state: StateFlow<TidalState>
+
+    fun signIn()
+    fun signOut()
+}
+
 /**
  * Everything Visor asks of the phone, in one place: what is given, why each is wanted, one tap for the rest; then which of
  * [uses], what the assistant can read on this phone, the person leaves to it.
@@ -52,7 +66,7 @@ interface YouTubeMusicKeys {
 @Composable
 fun PhoneAccessPage(
     needs: List<AccessRow>, onAllow: (AccessRow) -> Unit, spotify: SpotifyKeys, youtubeMusic: YouTubeMusicKeys, assistant: AssistantConfigStore?,
-    uses: List<PhoneData>,
+    uses: List<PhoneData>, tidal: TidalAccount? = null,
 ) {
     var sheet by remember { mutableStateOf<String?>(null) }
 
@@ -107,9 +121,14 @@ fun PhoneAccessPage(
                 )
             }
         }
+        if (tidal != null) item(key = "tidal") { TidalRows(tidal, sheet) { sheet = "tidal" } }
     }
 
     when (sheet) {
+        "tidal" -> if (tidal != null) TextSheet(
+            stringResource(Res.string.spotify_client_id), tidal.clientId,
+            onSave = { tidal.clientId = it }, onDismiss = { sheet = null },
+        )
         "id" -> TextSheet(
             stringResource(Res.string.spotify_client_id), spotify.clientId,
             onSave = { spotify.clientId = it }, onDismiss = { sheet = null },
@@ -124,5 +143,35 @@ fun PhoneAccessPage(
             onSave = { youtubeMusic.apiKey = it }, onDismiss = { sheet = null },
             secret = true, keyboard = KeyboardType.Password,
         )
+    }
+}
+
+@Composable
+private fun TidalRows(tidal: TidalAccount, sheet: String?, onClientId: () -> Unit) {
+    val state by tidal.state.collectAsState()
+    val id = remember(sheet) { tidal.clientId }
+    Column {
+        SectionLabel(stringResource(Res.string.tidal_title))
+        Rows(
+            { ValueRow(stringResource(Res.string.spotify_client_id), id.ifEmpty { null }, onClick = onClientId) },
+            if (id.isEmpty()) null else {
+                {
+                    RowFrame(stringResource(Res.string.tidal_account), onClick = null, sub = state.problem) {
+                        ActionPill(
+                            stringResource(
+                                when {
+                                    state.busy -> Res.string.tidal_waiting
+                                    state.signedIn -> Res.string.tidal_sign_out
+                                    else -> Res.string.tidal_sign_in
+                                },
+                            ),
+                            { if (state.signedIn) tidal.signOut() else tidal.signIn() },
+                            modifier = Modifier.padding(start = 12.dp), quiet = state.signedIn || state.busy,
+                        )
+                    }
+                }
+            },
+        )
+        if (!state.signedIn) Footnote(stringResource(Res.string.tidal_how, tidal.redirect))
     }
 }

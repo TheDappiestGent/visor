@@ -394,6 +394,8 @@
     <string name="meta_ai_previous">이전 트랙</string>
     <string name="meta_ai_stop">중지</string>
     <string name="meta_ai_restart">처음부터 다시</string>
+    <string name="meta_ai_shuffle_on">셔플 켜짐</string>
+    <string name="meta_ai_shuffle_off">셔플 꺼짐</string>
     <string name="meta_ai_hyperlapse">하이퍼랩스 녹화</string>
     <string name="meta_ai_memories">메모리</string>
     <string name="memories_empty">아직 기억된 내용이 없습니다</string>
@@ -1299,6 +1301,11 @@
     <string name="spotify_client_id">클라이언트 ID</string>
     <string name="spotify_client_secret">클라이언트 시크릿</string>
     <string name="youtube_music_api_key">API 키</string>
+    <string name="tidal_account">TIDAL 계정</string>
+    <string name="tidal_sign_in">로그인</string>
+    <string name="tidal_sign_out">로그아웃</string>
+    <string name="tidal_waiting">다시 시도</string>
+    <string name="tidal_how">developer.tidal.com에서 앱을 만드세요. 리디렉션 주소 %1$s와 범위 user.read, search.read, playlists.read, collection.read를 지정한 다음 여기에 Client ID를 입력하세요.</string>
     <string name="phone_steady">휴대전화 흔들림 보정</string>
     <string name="keep_on_glasses">안경에 사진 및 동영상 유지</string>
     <string name="confirm_on_display">디스플레이에서 전화 및 문자 확인</string>
