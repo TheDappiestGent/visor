@@ -24,6 +24,7 @@ import androidx.core.text.util.LocalePreferences
 import androidx.core.text.util.LocalePreferences.TemperatureUnit
 import com.macedonga.visor.connection.PhoneCallControl
 import com.macedonga.visor.connection.PhoneMessages
+import com.macedonga.visor.connection.Reactions
 import com.macedonga.visor.connection.PhonePosition
 import com.macedonga.visor.core.assistant.Handset
 import com.macedonga.visor.R
@@ -96,6 +97,27 @@ class PhoneLine @Inject constructor(
         log.add("Phone: ${if (why == null) "texted" else "could not text"} ${number.label}${why?.let { ": $it" }.orEmpty()}")
         if (why != null) HandsetDone("The text to ${number.label} did not go: $why.", failed = true, subject = number.name)
         else HandsetDone("Sent to ${number.label}: \"$message\".", subject = number.name)
+    }
+
+    override suspend fun react(who: String, kind: String, emoji: String, about: String, remove: Boolean): HandsetDone = withContext(Dispatchers.IO) {
+        if (!context.allows(Manifest.permission.SEND_SMS) || !context.allows(Manifest.permission.READ_SMS)) {
+            return@withContext HandsetDone(
+                "Visor may not read and send texts. Tell the wearer to allow Text messages in Visor, Settings > Phone access.", failed = true,
+            )
+        }
+        if (!Reactions.isEmoji(emoji)) return@withContext HandsetDone("\"$emoji\" is not one emoji. Call again with the emoji itself.", failed = true)
+        val number = when (val pick = contacts.pick(who, kind)) {
+            is Pick.Not -> return@withContext HandsetDone(pick.text, failed = !pick.ask, asked = pick.ask)
+            is Pick.One -> pick.number
+        }
+        val said = messages.toReactTo(number.number, about)
+            ?: return@withContext HandsetDone("No text${if (about.isEmpty()) "" else " with \"$about\" in it"} was found in the chat with ${number.label}.", failed = true)
+        confirm.ask(context.getString(R.string.confirm_text_title, number.name.ifEmpty { number.number }), "$emoji “$said”",
+            context.getString(R.string.confirm_send), number.name)?.let { return@withContext it }
+        val why = messages.text(number.number, Reactions.write(emoji, said, remove))
+        log.add("Reactions: ${if (remove) "one taken back" else "one given"} by voice ${if (why == null) "went" else "did not go: $why"}")
+        if (why != null) HandsetDone("The reaction to ${number.label} did not go: $why.", failed = true, subject = number.name)
+        else HandsetDone("${if (remove) "Took back" else "Sent"} $emoji on ${number.label}'s chat, for \"$said\".", subject = number.name)
     }
 
     override suspend fun recentCalls(count: Int, missed: Boolean): HandsetDone = withContext(Dispatchers.IO) {

@@ -38,6 +38,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** Something TIDAL plays: [links] open it in the app, the one that starts it first when TIDAL gave one. */
@@ -184,6 +185,8 @@ class Tidal @Inject constructor(@ApplicationContext private val context: Context
                 val kind = when {
                     wantsList -> "playlists"
                     "album" in words -> "albums"
+                    // "Walk by Pantera" is the song, whatever else its words find.
+                    " by " in words -> "tracks"
                     else -> null
                 }
                 (hits.firstOrNull { it.kind == kind } ?: hits.firstOrNull()).also {
@@ -209,12 +212,46 @@ class Tidal @Inject constructor(@ApplicationContext private val context: Context
                 ids(doc).mapNotNull { found[it] }.mapNotNull { item(it, found) }.filter { it.kind == "playlists" }
             }
             if (own != null || followed != null) {
-                listed = (own.orEmpty() + followed.orEmpty()).distinctBy { it.id }.sortedByDescending { it.changed }
+                listed = (own.orEmpty() + followed.orEmpty()).distinctBy { it.id }.filter { it.name != MIX }.sortedByDescending { it.changed }
                 listedAt = System.currentTimeMillis()
                 note("${own?.size ?: "no answer for"} own playlists, ${followed?.size ?: "no answer for"} followed")
             }
         }
         listed
+    }
+
+    /**
+     * [item]'s tracks in another order, as a playlist TIDAL can start: its app lets no other app shuffle. Visor keeps one
+     * such playlist in the account, a new one each time, as the app may remember the old one's tracks. Throws the reason
+     * there is none.
+     */
+    suspend fun shuffled(item: TidalItem): TidalItem = withContext(Dispatchers.IO) {
+        if (item.kind != "playlists" && item.kind != "albums") error("only a playlist or an album can be shuffled")
+        val tracks = mutableListOf<JSONObject>()
+        var cursor: String? = null
+        do {
+            val page = listOfNotNull("countryCode" to country(), cursor?.let { "page[cursor]" to it })
+            val doc = get("/${item.kind}/${item.id}/relationships/items", *page.toTypedArray())
+            val data = doc.getJSONArray("data")
+            for (i in 0 until data.length()) data.getJSONObject(i).let { tracks += JSONObject().put("type", it.getString("type")).put("id", it.getString("id")) }
+            val next = doc.optJSONObject("links")?.optString("next").orEmpty()
+            cursor = if (next.isEmpty() || data.length() == 0) null else Uri.parse(API + next).getQueryParameter("page[cursor]")
+        } while (cursor != null && tracks.size < MIX_MAX)
+        if (tracks.isEmpty()) error("TIDAL gave no tracks for it")
+        tracks.shuffle()
+        val attributes = JSONObject().put("name", MIX).put("description", item.name.take(NAME_MAX)).put("accessType", "UNLISTED")
+        val made = send("POST", "/playlists", JSONObject().put("data", JSONObject().put("type", "playlists").put("attributes", attributes))).getJSONObject("data")
+        val old = prefs.getString(MIX_ID, null)
+        prefs.edit().putString(MIX_ID, made.getString("id")).apply()
+        for (some in tracks.chunked(ADD_MAX)) {
+            send("POST", "/playlists/${made.getString("id")}/relationships/items", JSONObject().put("data", JSONArray(some)))
+        }
+        note("shuffled ${tracks.size} tracks of \"${item.name}\"")
+        // Only ever the one Visor made before.
+        if (old != null) runCatching { send("DELETE", "/playlists/$old", null) }.onFailure { note("the last shuffled playlist stayed: ${it.message}") }
+        // Asked for again: the link that starts it may come only with its tracks.
+        val whole = runCatching { get("/playlists/${made.getString("id")}", "countryCode" to country()).getJSONObject("data") }.getOrDefault(made)
+        item(whole, emptyMap()) ?: error("TIDAL's answer has no playlist")
     }
 
     private suspend fun read(what: String, from: suspend () -> List<TidalItem>): List<TidalItem>? =
@@ -298,9 +335,19 @@ class Tidal @Inject constructor(@ApplicationContext private val context: Context
         return answer(code to text)
     }
 
+    /** A change to the account; one TIDAL refuses for want of the permission says what to do. */
+    private suspend fun send(method: String, path: String, body: JSONObject?): JSONObject {
+        val got = http(method, API + path, bearer(), json = body?.toString())
+        if (got.first == 401 || got.first == 403) {
+            note("$method $path answered ${got.first}: ${got.second.take(200)}")
+            error("TIDAL does not let Visor make playlists; sign out of TIDAL in Visor and in again to allow it")
+        }
+        return answer(got)
+    }
+
     private fun answer(got: Pair<Int, String>): JSONObject {
         if (got.first !in 200..299) error("TIDAL answered ${got.first}: ${got.second.take(200)}")
-        return JSONObject(got.second)
+        return if (got.second.isBlank()) JSONObject() else JSONObject(got.second)
     }
 
     private suspend fun bearer(): String = tokens.withLock {
@@ -329,7 +376,7 @@ class Tidal @Inject constructor(@ApplicationContext private val context: Context
         return fresh
     }
 
-    private fun http(method: String, url: String, bearer: String?, form: List<Pair<String, String>>? = null): Pair<Int, String> {
+    private fun http(method: String, url: String, bearer: String?, form: List<Pair<String, String>>? = null, json: String? = null): Pair<Int, String> {
         val http = URL(url).openConnection() as HttpURLConnection
         try {
             http.requestMethod = method
@@ -343,6 +390,11 @@ class Tidal @Inject constructor(@ApplicationContext private val context: Context
                 http.doOutput = true
                 http.setRequestProperty("Content-Type", "application/x-www-form-urlencoded")
                 http.outputStream.use { out -> out.write(form.joinToString("&") { (k, v) -> "$k=${Uri.encode(v)}" }.toByteArray()) }
+            }
+            if (json != null) {
+                http.doOutput = true
+                http.setRequestProperty("Content-Type", "application/vnd.api+json")
+                http.outputStream.use { it.write(json.toByteArray()) }
             }
             val code = http.responseCode
             return code to (if (code in 200..299) http.inputStream else http.errorStream)?.use { it.readBytes().decodeToString() }.orEmpty()
@@ -361,7 +413,7 @@ class Tidal @Inject constructor(@ApplicationContext private val context: Context
         private const val API = "https://openapi.tidal.com/v2"
         private const val AUTHORIZE = "https://login.tidal.com/authorize"
         private const val TOKEN = "https://auth.tidal.com/v1/oauth2/token"
-        private const val SCOPES = "user.read search.read playlists.read collection.read"
+        private const val SCOPES = "user.read search.read playlists.read playlists.write collection.read"
         private const val PORT = 8765
         private const val REDIRECT = "http://127.0.0.1:$PORT/callback"
         private const val AUTOPLAY = "TIDAL_AUTOPLAY_ANDROID"
@@ -374,6 +426,12 @@ class Tidal @Inject constructor(@ApplicationContext private val context: Context
         private const val SIGN_IN_MS = 5 * 60_000L
         private const val KEEP_MS = 10 * 60_000L
         private const val QUERY_MAX = 256
+        private const val NAME_MAX = 250
+        // The playlist Visor keeps for shuffling, and how much goes in it: TIDAL gives and takes a page at a time.
+        private const val MIX = "Visor shuffle"
+        private const val MIX_ID = "mix"
+        private const val MIX_MAX = 200
+        private const val ADD_MAX = 50
         private const val COVER_SIDE = 160
         // As base64 in one DataX message of 16383 bytes, beside the link.
         private const val COVER_BYTES = 11_000

@@ -295,6 +295,8 @@ private fun ToolAction.words(): Pair<String, String> {
                 MediaControl.PREVIOUS -> Res.string.meta_ai_previous
                 MediaControl.STOP -> Res.string.meta_ai_stop
                 MediaControl.RESTART -> Res.string.meta_ai_restart
+                MediaControl.SHUFFLE_ON -> Res.string.meta_ai_shuffle_on
+                MediaControl.SHUFFLE_OFF -> Res.string.meta_ai_shuffle_off
             },
         )
         camera != null -> stringResource(

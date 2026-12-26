@@ -53,7 +53,7 @@ private val KNOWN: Map<String, Known> = mapOf(
     "stopMusic" to Known("Stop the music."),
     "skipNext" to Known("Skip to the next track."),
     "skipPrevious" to Known("Go back to the previous track."),
-    "setShuffle" to Known("Turn shuffle on or off.", mapOf("enabled" to "boolean"), listOf("enabled")),
+    "setShuffle" to Known("Turn shuffle on or off. Only without media_control, or when that did not work.", mapOf("enabled" to "boolean"), listOf("enabled")),
     "setRepeatMode" to Known("Set repeat to off, all or one.", mapOf("mode" to "string:off|all|one"), listOf("mode")),
     "likeCurrentTrack" to Known("Like the track playing."),
     "startApp" to Known("Open an app on the glasses by its Android package name.", mapOf("packageName" to "string"), listOf("packageName")),

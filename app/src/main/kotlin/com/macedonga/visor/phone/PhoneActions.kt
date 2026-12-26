@@ -23,6 +23,9 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.service.media.MediaBrowserService
 import android.support.v4.media.MediaBrowserCompat
+import android.support.v4.media.session.MediaControllerCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import android.view.KeyEvent
 import com.macedonga.visor.R
 import com.macedonga.visor.core.assistant.MediaControl
@@ -35,6 +38,7 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import java.text.Normalizer
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -58,6 +62,9 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
     private val prefs = context.getSharedPreferences("phone_actions", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
 
+    /** TIDAL's app turned a shuffle down since Visor started. */
+    @Volatile private var tidalKeepsShuffle = false
+
     private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val notes: SharedFlow<String> = _notes.asSharedFlow()
 
@@ -74,7 +81,43 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         return open(intent, DIRECTIONS_ID, context.getString(R.string.phone_directions, destination), app)
     }
 
-    override suspend fun play(query: String, app: String): PhoneDone {
+    override suspend fun play(query: String, app: String, shuffle: Boolean): PhoneDone {
+        if (shuffle) mixed(query, app)?.let { return it }
+        val done = start(query, app)
+        if (!shuffle || done.failure != null || done.opened || done.tapToOpen) return done
+        val c = sessions()?.let { s -> s.firstOrNull { it.playing() && label(it.packageName) == done.app } } ?: return done.copy(gaveUp = "not shuffled")
+        shuffle(c, true)?.let { why ->
+            // The app has none to give: then a shuffled copy, from now on at once.
+            if (c.packageName == Tidal.PACKAGE && !tidalKeepsShuffle) {
+                tidalKeepsShuffle = true
+                mixed(query, app)?.let { return it }
+            }
+            return done.copy(gaveUp = "not shuffled, $why")
+        }
+        // Shuffle keeps the track that plays: the next one is the first by chance.
+        val first = c.item()
+        c.transportControls.skipToNext()
+        withTimeoutOrNull(RESUME_WAIT_MS) { while (c.item() == first) delay(POLL_MS) }
+        return played(c.packageName, done.app, c)
+    }
+
+    /** TIDAL's [query] from a shuffled copy, once its app has turned shuffle down; null to try the other way. */
+    private suspend fun mixed(query: String, app: String): PhoneDone? {
+        if (!tidalKeepsShuffle || !tidal.ready || query.isEmpty()) return null
+        val sessions = sessions()
+        if ((if (app.isNotEmpty()) named(app, sessions) else chosen(sessions)) != Tidal.PACKAGE) return null
+        val item = tidal.find(query) ?: return null
+        val copy = runCatching { tidal.shuffled(item) }.getOrElse {
+            if (it is CancellationException) throw it
+            note("No shuffled copy of \"${item.name}\": ${it.message}")
+            val done = playTidal(item)
+            return done.copy(gaveUp = listOf("not shuffled, ${it.message}", done.gaveUp).filter(String::isNotEmpty).joinToString("; "))
+        }
+        val done = playTidal(copy)
+        return if (done.playing.isEmpty()) done else done.copy(playing = "${item.name}, shuffled, starting with ${done.playing}")
+    }
+
+    private suspend fun start(query: String, app: String): PhoneDone {
         val sessions = sessions()
         val pkg = (if (app.isNotEmpty()) named(app, sessions) else chosen(sessions))
             ?: return PhoneDone("", if (app.isNotEmpty()) "there is no app called $app on the phone" else "no app was named and none played lately; ask which one")
@@ -164,6 +207,9 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
             note("${control.what}: media key sent")
             return PhoneDone("")
         }
+        if (control == MediaControl.SHUFFLE_ON || control == MediaControl.SHUFFLE_OFF) {
+            return PhoneDone(label(c.packageName), shuffle(c, control == MediaControl.SHUFFLE_ON))
+        }
         val t = c.transportControls
         when (control) {
             MediaControl.PAUSE -> t.pause()
@@ -172,6 +218,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
             MediaControl.PREVIOUS -> t.skipToPrevious()
             MediaControl.STOP -> t.stop()
             MediaControl.RESTART -> t.seekTo(0)
+            MediaControl.SHUFFLE_ON, MediaControl.SHUFFLE_OFF -> Unit
         }
         note("${control.what} in ${c.packageName}")
         // An app may take play and stay paused (one that plays only on screen): then it did not work.
@@ -192,6 +239,49 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
             (m?.getString(MediaMetadata.METADATA_KEY_ARTIST) ?: m?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)).orEmpty(),
             c.playing(),
         )
+    }
+
+    /**
+     * Shuffle in [c]'s app: the session's own mode, which only the compat controller sets, else the shuffle button it
+     * shows in the media controls. Null once the app says it is so, else why not.
+     */
+    private suspend fun shuffle(c: MediaController, on: Boolean): String? {
+        val label = label(c.packageName)
+        val compat = withContext(Dispatchers.Main) {
+            runCatching { MediaControllerCompat(context, MediaSessionCompat.Token.fromToken(c.sessionToken)) }.getOrNull()
+        }
+        // The mode is read over a second binder, which comes a moment later.
+        if (compat != null) withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!compat.isSessionReady) delay(POLL_MS) }
+        fun mode() = compat?.takeIf { it.isSessionReady }?.shuffleMode ?: PlaybackStateCompat.SHUFFLE_MODE_INVALID
+        fun known() = mode() != PlaybackStateCompat.SHUFFLE_MODE_INVALID
+        fun isSo() = known() && (mode() != PlaybackStateCompat.SHUFFLE_MODE_NONE) == on
+        suspend fun becomesSo() = withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!isSo()) delay(POLL_MS); true } == true
+        fun buttons() = c.playbackState?.customActions.orEmpty()
+        note(
+            "Shuffle ${if (on) "on" else "off"} in $label: mode ${if (known()) mode().toString() else "not told"}, " +
+                "actions ${c.playbackState?.actions?.toString(16)}, buttons ${buttons().map { "${it.action} (${it.name})" }}, queue of ${c.queue?.size ?: 0}",
+        )
+        if (isSo()) return null
+        compat?.transportControls?.setShuffleMode(if (on) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE)
+        if (becomesSo()) return null.also { note("$label took the shuffle mode") }
+        val button = buttons().firstOrNull { "shuffle" in "${it.action} ${it.name}".lowercase() }
+        if (button == null) {
+            note("$label did not take the shuffle mode and shows no shuffle button")
+            return "$label does not let other apps turn shuffle on or off" + if (c.packageName == Tidal.PACKAGE && on) "; ask to shuffle a playlist by its name instead" else ""
+        }
+        // The button turns it over, and with no mode to read nothing says which way it stands.
+        val looks = buttons().map { "${it.action}${it.name}${it.icon}" }
+        c.transportControls.sendCustomAction(button, button.extras)
+        val changed = withTimeoutOrNull(SHUFFLE_WAIT_MS) {
+            while (!isSo() && (known() || buttons().map { "${it.action}${it.name}${it.icon}" } == looks)) delay(POLL_MS)
+            true
+        } == true
+        note("$label's shuffle button pressed; ${if (isSo()) "shuffle is so" else if (changed) "the button changed" else "nothing changed"}")
+        return when {
+            isSo() -> null
+            changed -> "$label switched shuffle but does not say whether it is on or off now"
+            else -> "$label's shuffle button did nothing"
+        }
     }
 
     private fun played(pkg: String, label: String, c: MediaController): PhoneDone {
@@ -371,6 +461,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         const val OPEN_WAIT_MS = 8_000L
         const val POLL_MS = 250L
         const val RESUME_WAIT_MS = 3_000L
+        const val SHUFFLE_WAIT_MS = 1_500L
         const val BROWSE_MS = 5_000L
 
         fun simple(name: String) = name.lowercase().filter { it.isLetterOrDigit() }
