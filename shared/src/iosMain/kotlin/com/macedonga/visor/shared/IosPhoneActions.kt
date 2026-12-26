@@ -82,7 +82,7 @@ internal class IosPhoneActions(private val log: (String) -> Unit) : Phone {
         }
     }
 
-    override suspend fun play(query: String, app: String): PhoneDone {
+    override suspend fun play(query: String, app: String, shuffle: Boolean): PhoneDone {
         val pick = if (app.isNotEmpty()) MusicApp.named(app) else (prefs.stringForKey(LAST)?.let { MusicApp.named(it) } ?: MusicApp.MUSIC)
         if (pick == null) return PhoneDone("", "there is no app called $app on the phone")
         log("Phone: playing \"$query\" in ${pick.label}")

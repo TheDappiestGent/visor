@@ -88,12 +88,18 @@ class PhoneMessages @Inject constructor(
         // The phone's texts, and replies to a chat notification (Messenger, WhatsApp, Instagram) through its reply action.
         val provider = request.varint(1).toInt()
         val chat = type == MT_OUTGOING && provider in CHAT
+        // The glasses wait for a word on a reaction, whatever the app it is in.
+        if (type == MT_REACT && provider != GlassesNotification.PROVIDER_NATIVE) {
+            log.add("Reactions: provider $provider not served")
+            return connection.send(reply, reacted(request.bytes(2), "Unsupported provider"), messageType = MT_REACT_REPLY)
+        }
         if (provider != GlassesNotification.PROVIDER_NATIVE && !chat) return log.add("Messages: provider $provider not served")
         scope.launch {
             when (type) {
                 MT_LOAD_THREADS -> threads(request, reply, connection)
                 MT_LOAD_MESSAGES -> messages(request, reply, connection)
                 MT_OUTGOING -> send(request, reply, connection, chat)
+                MT_REACT -> react(request, reply, connection)
             }
         }
     }
@@ -181,18 +187,24 @@ class PhoneMessages @Inject constructor(
                 ?: numbers.takeIf { it.isNotEmpty() }?.let { runCatching { Telephony.Threads.getOrCreateThreadId(context, it.toSet()) }.getOrNull() }
             val count = request.varint(3).toInt().takeIf { it > 0 }?.coerceAtMost(MAX_MESSAGES) ?: DEFAULT_MESSAGES
             // The store hides RCS messages, so what the notifications showed goes in between its own.
-            val stored = thread?.let { messagesOf(it, count) }.orEmpty()
-            val shown = recentMessages(key, thread, numbers, count).filter { r -> stored.none { it.isSame(r) } }
-            val rows = (stored + shown).sortedByDescending { it.date }.take(count)
+            // Reactions are texts of their own there, so it takes more of them to fill the count.
+            val depth = count + REACTION_DEPTH
+            val stored = thread?.let { messagesOf(it, depth) }.orEmpty()
+            val shown = recentMessages(key, thread, numbers, depth).filter { r -> stored.none { it.isSame(r) } }
+            val all = (stored + shown).sortedByDescending { it.date }
             // An RCS row can lack its sender, or write the number another way than the thread does.
             val others = addressesOf(thread?.toString() ?: key).ifEmpty { numbers }
             val senders = HashMap<String, String>()
             fun sender(address: String) = senders.getOrPut(address) {
                 (others.singleOrNull() ?: others.firstOrNull { RecentChats.sameNumber(it, address) } ?: address).let { if (it.isBlank()) it else personOf(it).number }
             }
+            val given = Reactions.fold(all.map { Reactions.Row(it.text, it.date, if (it.outgoing) ME else sender(it.address), it.media.isNotEmpty()) })
+            val rows = all.indices.filter { it !in given.folded }.take(count)
+            val names = HashMap<String, String>()
             var body = Wire.fieldBytes(1, requestId)
-            for (m in rows.asReversed()) {
-                // SgMessage: 1 id, 2 text, 3 time, 4 the address (the other side's, in or out), 7 attachment, 9 SgMsgAttachment, 19 box, 20 service.
+            for (row in rows.asReversed()) {
+                val m = all[row]
+                // SgMessage: 1 id, 2 text, 3 time, 4 the address (the other side's, in or out), 7 attachment, 9 SgMsgAttachment, 12 SgMsgReactions, 19 box, 20 service.
                 body += Wire.fieldBytes(
                     2,
                     Wire.fieldString(1, m.id) + Wire.fieldString(2, if (m.wordOnly && m.media.isNotEmpty()) "" else m.text) +
@@ -202,18 +214,92 @@ class PhoneMessages @Inject constructor(
                         m.media.fold(ByteArray(0)) { acc, a ->
                             acc + Wire.fieldBytes(9, Wire.fieldString(1, a.uri) + Wire.fieldVarint(3, a.type) + Wire.fieldString(4, a.uri) + Wire.fieldString(6, a.mime))
                         } +
+                        // SgMsgReactions: 1 the emoji, 2 the names of who gave it.
+                        given.on[row].orEmpty().entries.groupBy({ it.value }, { it.key }).entries.fold(ByteArray(0)) { acc, (emoji, actors) ->
+                            acc + Wire.fieldBytes(12, actors.filter(String::isNotBlank).fold(Wire.fieldString(1, emoji)) { a, who ->
+                                a + Wire.fieldString(2, if (who == ME) ME else names.getOrPut(who) { nameOf(who) })
+                            })
+                        } +
                         Wire.fieldString(19, folder(m.box)) + Wire.fieldVarint(20, m.service),
                 )
             }
             body += Wire.fieldVarint(5, RESPONSE_FILE_BUS) + Wire.fieldString(7, thread?.toString() ?: key.ifEmpty { "0" })
             answer(mux, reply, MT_LOAD_MESSAGES, body, chunked)
-            requests.finish(id, "${rows.size} messages, ${shown.size} from notifications", failed = false, bytes = body.size.toLong())
-            log.add("Messages: sent ${rows.size} of $count messages asked for; ${stored.size} in the phone's texts (${stored.count { it.service == SERVICE_MMS }} MMS), ${rows.sumOf { it.media.size }} photos and videos, ${shown.size} more from notifications" + (if (thread == null) ", no thread in the phone's texts" else ""))
+            val fromNotifications = rows.count { all[it] in shown }
+            requests.finish(id, "${rows.size} messages, $fromNotifications from notifications", failed = false, bytes = body.size.toLong())
+            log.add("Messages: sent ${rows.size} of $count messages asked for; ${stored.size} read from the phone's texts (${stored.count { it.service == SERVICE_MMS }} MMS), ${rows.sumOf { all[it].media.size }} photos and videos, $fromNotifications only in notifications" + (if (thread == null) ", no thread in the phone's texts" else ""))
+            log.add("Reactions: ${rows.sumOf { given.on[it].orEmpty().size }} on ${rows.count { !given.on[it].isNullOrEmpty() }} of those messages; ${given.folded.size} texts of ${all.size} were reactions, ${given.lost} more to a message not found" + unrecognised(all, given))
         } catch (e: Exception) {
             requests.finish(id, "failed: ${e.message}", failed = true)
             log.add("Messages: could not answer the Display: $e")
         }
     }
+
+    /** For the event log: texts that may be reactions in a form Visor does not know, and rows with nothing to show, without their words. */
+    private fun unrecognised(all: List<Message>, given: Reactions.Folded): String {
+        val odd = all.filterIndexed { i, m -> i !in given.folded && Reactions.resembles(m.text) }.take(MAX_LOGGED).map { "${it.id.substringBefore("://")}://${if (it.outgoing) "out" else "in"} [${Reactions.shape(it.text)}]" }
+        val empty = all.filter { it.text.isBlank() && it.media.isEmpty() && it.id.startsWith("content://mms/") }
+        return (if (odd.isEmpty()) "" else "; perhaps reactions too: ${odd.joinToString(", ")}") +
+            (if (empty.isEmpty()) "" else "; ${empty.size} MMS with nothing to show: ${empty.take(MAX_LOGGED).joinToString(", ") { describeMms(it.id) }}")
+    }
+
+    /** An MMS row by its kind only: message type, what the first part of its transaction id says, and its parts' types. */
+    private fun describeMms(uri: String): String = runCatching {
+        val head = context.contentResolver.query(Uri.parse(uri), arrayOf(Telephony.Mms.MESSAGE_TYPE, Telephony.Mms.TRANSACTION_ID), null, null, null)?.use { c ->
+            if (c.moveToFirst()) "type ${c.getInt(0)}, ${c.getString(1).orEmpty().substringBefore(':', "no kind").take(12)}" else null
+        }
+        val parts = context.contentResolver.query(MMS_PARTS, arrayOf(Telephony.Mms.Part.CONTENT_TYPE), "${Telephony.Mms.Part.MSG_ID} = ?", arrayOf(uri.substringAfterLast('/')), null)?.use { c ->
+            buildList { while (c.moveToNext()) add(c.getString(0).orEmpty()) }
+        }.orEmpty()
+        "$head, parts ${parts.joinToString("+").ifEmpty { "none" }}"
+    }.getOrElse { "not read: ${it.javaClass.simpleName}" }
+
+    /**
+     * OutgoingReactionRequest {1 provider, 2 request id, 3 thread id, 4 message id, 5 reaction, 6 thread type}, answered on
+     * [MT_REACT_REPLY]. No app but Google Messages can give an RCS reaction, so it goes as the text Google Messages itself
+     * sends for one where there is no RCS. An empty reaction takes the wearer's away.
+     */
+    private suspend fun react(request: Wire.Fields, reply: Int, mux: DataXConnection) {
+        val key = request.bytes(3).decodeToString()
+        val about = request.bytes(4).decodeToString()
+        val emoji = request.bytes(5).decodeToString()
+        val viaApp = replies.has(key)
+        val id = requests.start("${if (viaApp) "messages" else "sms"}://react/$key", RequestSource.SMS)
+        val error = runCatching {
+            val stored = key.toLongOrNull()?.takeIf { context.allows(Manifest.permission.READ_SMS) }?.let { messagesOf(it, MAX_MESSAGES + REACTION_DEPTH) }.orEmpty()
+            val all = stored + recentMessages(key, key.toLongOrNull(), emptyList(), MAX_MESSAGES)
+            val message = all.firstOrNull { it.id == about }
+            val to = addressesOf(key)
+            // Which emoji is taken away is not in the request, only that one is.
+            val given = emoji.ifEmpty {
+                val i = all.indexOf(message)
+                Reactions.fold(all.map { Reactions.Row(it.text, it.date, if (it.outgoing) ME else it.address, it.media.isNotEmpty()) }).on[i]?.get(ME).orEmpty()
+            }
+            when {
+                message == null -> "Message not found"
+                message.text.isBlank() || message.wordOnly -> "Only a message with text takes a reaction"
+                given.isEmpty() -> "No reaction to take away"
+                else -> {
+                    val text = Reactions.write(given, message.text, removed = emoji.isEmpty())
+                    when {
+                        viaApp -> replies.reply(context, key, text)
+                        !context.allows(Manifest.permission.SEND_SMS) -> "SMS not allowed in Visor"
+                        to.isEmpty() -> "No recipient"
+                        to.size > 1 -> Mms.send(context, to, null, text)
+                        else -> deliver(to.single(), text)
+                    }
+                }
+            }
+        }.getOrElse { it.message ?: it.toString() }
+        runCatching { mux.send(reply, reacted(request.bytes(2), error), messageType = MT_REACT_REPLY) }
+        requests.finish(id, error ?: "sent", failed = error != null)
+        log.add("Reactions: the Display's ${if (emoji.isEmpty()) "removal" else "reaction"} " + (if (error == null) "went ${if (viaApp) "to the Messages app" else "as a text"}" else "did not go: $error"))
+        if (viaApp && error == null) watch(key)
+    }
+
+    /** OutgoingReactionResponse {1 request id, 2 success, 3 error}. */
+    private fun reacted(requestId: ByteArray, error: String?): ByteArray =
+        Wire.fieldBytes(1, requestId) + (if (error == null) Wire.fieldVarint(2, 1) else Wire.fieldString(3, error))
 
     /**
      * The remembered chat that is thread [id] with [addresses]: by id, by number, or by the contact's name, since a
@@ -281,6 +367,16 @@ class PhoneMessages @Inject constructor(
         if (error == null) log.add("Messages: the text went ${if (viaApp) "to the Messages app" else "as SMS"}")
         if (viaApp && error == null) watch(thread!!)
         return error
+    }
+
+    /** The text in the chat with [number] a reaction by voice is for: the newest that came in, or the newest with [about] in it. */
+    fun toReactTo(number: String, about: String): String? {
+        val thread = runCatching { Telephony.Threads.getOrCreateThreadId(context, number) }.getOrNull() ?: return null
+        val all = messagesOf(thread, MAX_MESSAGES) + recentMessages(thread.toString(), thread, listOf(number), MAX_MESSAGES)
+        return all.sortedByDescending { it.date }.firstOrNull { m ->
+            m.text.isNotBlank() && !m.wordOnly && Reactions.parse(m.text) == null &&
+                if (about.isEmpty()) !m.outgoing else m.text.contains(about, ignoreCase = true)
+        }?.text
     }
 
     /** Notes a text handed to the Messages app that it never shows taking: the likely way one goes missing (#105). */
@@ -438,6 +534,8 @@ class PhoneMessages @Inject constructor(
         // [text] only says what is attached.
         val wordOnly: Boolean = false,
     ) {
+        val outgoing get() = box != Telephony.Sms.MESSAGE_TYPE_INBOX
+
         /** One text seen twice: the store and the notification give it slightly different times. */
         fun isSame(other: Message): Boolean = text == other.text && (box == Telephony.Sms.MESSAGE_TYPE_INBOX) == (other.box == Telephony.Sms.MESSAGE_TYPE_INBOX) &&
             abs(date - other.date) < SAME_TEXT_MS
@@ -569,7 +667,13 @@ class PhoneMessages @Inject constructor(
         private const val MT_OUTGOING = 8
         private const val MT_LOAD_CALL_LOG = 11
         private const val MT_CHUNK = 32
-        private val SERVED = setOf(MT_LOAD_THREADS, MT_LOAD_MESSAGES, MT_OUTGOING)
+        private const val MT_REACT = 50
+        private const val MT_REACT_REPLY = 51
+        private const val REACTION_DEPTH = 20
+        private const val MAX_LOGGED = 3
+        // The wearer among who reacted, as the Meta app names them.
+        private const val ME = "You"
+        private val SERVED = setOf(MT_LOAD_THREADS, MT_LOAD_MESSAGES, MT_OUTGOING, MT_REACT)
         // The types the Meta app reads WhatsApp's RPC envelope on.
         private val RPC_TYPES = setOf(1, 2, 8, 16, 44, 50, 52)
         private const val RPC_MIGRATION_INTENT = 28L

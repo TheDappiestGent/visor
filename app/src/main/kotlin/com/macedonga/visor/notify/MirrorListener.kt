@@ -29,6 +29,7 @@ import com.macedonga.visor.core.connection.GlassesConnection
 import com.macedonga.visor.core.connection.isDisplayBuild
 import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
+import com.macedonga.visor.phone.Tidal
 import com.macedonga.visor.ui.allows
 import dagger.hilt.android.AndroidEntryPoint
 import javax.inject.Inject
@@ -70,6 +71,9 @@ class MirrorListener : NotificationListenerService(), Messaging {
 
     @Inject
     lateinit var recent: RecentChats
+
+    @Inject
+    lateinit var tidal: Tidal
 
     // The newest conversation sent to the glasses that its app lets answer.
     @Volatile private var announced: Conversation? = null
@@ -435,7 +439,7 @@ class MirrorListener : NotificationListenerService(), Messaging {
     /** Sets current_media_provider to the playing session's package, or "" when none plays. */
     private fun reportMedia(controllers: List<MediaController>) {
         val playing = controllers.firstOrNull { it.playbackState?.state == PlaybackState.STATE_PLAYING }?.packageName.orEmpty()
-        setProvider(playing)
+        setProvider(tidal.told(playing))
     }
 
     private fun setProvider(value: String) {

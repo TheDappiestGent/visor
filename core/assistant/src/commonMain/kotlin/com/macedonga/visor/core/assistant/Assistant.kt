@@ -530,6 +530,12 @@ class Assistant(
         }
         // Questions typed or handwritten on the Display (ev341): no microphone, so no stream id for the phone's voice.
         val written: MutableSet<String> = concurrentSet()
+        // Questions whose photo came with no name.
+        val unnamedPhoto: MutableSet<String> = concurrentSet()
+        // How many times the glasses began to speak (ev416).
+        @Volatile var spoke = 0
+        // The interaction the last ev65 named.
+        @Volatile var photoOf = ""
     }
 
     /** A photo this side is waiting for, for one interaction. */
@@ -960,7 +966,11 @@ class Assistant(
             EV_EXTERNAL_TRANSCRIPTION_REQUEST -> externalTranscription(l, event.body)
             EV_MCP_RESPONSE -> glassesReply(l, event.body)
             EV_REMOTE_INTENT_RESPONSE -> handoverReply(l, event.body)
-            else -> say("${eventName(event.id)} (${event.id}), ${event.body.size} bytes ${describe(event.body)}")
+            else -> {
+                val id = if (event.id == EV_SPEAKING) runCatching { Thrift.loads(event.body)[1].asText() }.getOrDefault("") else ""
+                if (event.id == EV_SPEAKING) l.spoke++
+                say("${eventName(event.id)} (${event.id}), ${event.body.size} bytes ${describe(event.body)}" + if (id.isEmpty()) "" else " for $id")
+            }
         }
     }
 
@@ -1062,6 +1072,8 @@ class Assistant(
         val words = f[2].asStruct()[3].asText().trim()
         if (interaction in l.claimed || words.isEmpty() || isWakeWordOnly(words)) return
         say("The glasses did \"$words\" themselves")
+        // Theirs goes out as Bluetooth's shuffle setting, which an app with only a shuffle button never hears.
+        shuffleAsked(words)?.let { control -> phone?.takeIf { it.offers("media_control") }?.let { scope.launch { it.control(control) } } }
         val turn = claimTyped(l, interaction, words)
         if (turn != null) return update(turn) { it.copy(problem = ON_GLASSES) }
         record(TurnRecord(interaction, currentTimeMillis(), words, problem = ON_GLASSES))
@@ -1121,6 +1133,7 @@ class Assistant(
         val f = runCatching { Thrift.loads(body) }.getOrNull() ?: return say("An unreadable MmaiInteractionRequest")
         val interaction = f[1].asText()
         pending?.saw("ev65")
+        l.photoOf = interaction
         val text = runCatching {
             val ocr = Thrift.loads(gunzip(Base64.withPadding(Base64.PaddingOption.PRESENT_OPTIONAL).decode(f[2].asText())))
             val words = (ocr[2] as? List<*>).orEmpty().map { it.asStruct()[2].asText() }
@@ -2002,7 +2015,11 @@ class Assistant(
         }
         if (!visual.glassesCaptured) glassesPhotos.takeNewest(UNNAMED_PHOTO_MS)?.let { bytes ->
             modelJpeg(bytes)?.let {
-                say("The photo had come just before the question on svc53, ${bytes.size / 1000} KB")
+                say("The photo had come just before the question on svc53, ${bytes.size / 1000} KB; ev65 named " +
+                    if (l.photoOf == interaction) "this question" else "\"${l.photoOf}\", not $interaction")
+                // The Display spoke an answer to such a question only when it had been asked for the photo (ev73).
+                l.unnamedPhoto.add(interaction)
+                l.m0?.let { m0 -> askForPhoto(l, m0, interaction) }
                 return it
             }
             say("The photo from just before the question, ${bytes.size / 1000} KB on svc53, is not an image I can read: ${hex(bytes)}")
@@ -2020,13 +2037,7 @@ class Assistant(
             if (waiting.image.isCompleted) return waiting.image.await()
             if (!visual.glassesCaptured) {
                 val m0 = l.m0 ?: return null
-                val request = ThriftWriter().bool(1, false).bool(2, true).bool(3, false).str(4, interaction).done()
-                val failed = runCatching { l.mux.send(m0, netEvent(EV_REMOTE_IMAGE_CAPTURE_REQUEST, request), messageType = MT_NET_EVENT) }.exceptionOrNull()
-                if (failed != null) {
-                    say("Could not ask the glasses for a photo: ${failed.message}")
-                    return null
-                }
-                say("Asked the glasses for a photo with ev73 ${request.toHexString()}")
+                if (!askForPhoto(l, m0, interaction)) return null
             } else {
                 say("The glasses took a photo (${visual.imageUuid.ifEmpty { visual.captureHandle }}); waiting for it")
             }
@@ -2046,6 +2057,14 @@ class Assistant(
         } finally {
             if (pending === waiting) pending = null
         }
+    }
+
+    /** RemoteImageCaptureRequest (73) for [interaction]; false if it did not go. */
+    private suspend fun askForPhoto(l: Link, m0: Int, interaction: String): Boolean {
+        val request = ThriftWriter().bool(1, false).bool(2, true).bool(3, false).str(4, interaction).done()
+        val failed = runCatching { l.mux.send(m0, netEvent(EV_REMOTE_IMAGE_CAPTURE_REQUEST, request), messageType = MT_NET_EVENT) }.exceptionOrNull()
+        say(if (failed != null) "Could not ask the glasses for a photo: ${failed.message}" else "Asked the glasses for a photo with ev73 ${request.toHexString()}")
+        return failed == null
     }
 
     /** Hand [bytes] to the question waiting for a photo; true once it has one. */
@@ -2091,7 +2110,7 @@ class Assistant(
         // A session turn ends on the VARM; there, and in Live AI, ev60 would end the whole session. A typed one ends on its card.
         val complete = written || (!l.sessionTurn && !live && !partner)
         // The card rides ev60, so a turn without it has none.
-        val card = if (complete && display() && text.isNotEmpty()) answerCard(text) else null
+        val card = complete && display() && text.isNotEmpty()
         stream(
             l, interaction, transcript, text, packets,
             complete = complete, listen = listen, card = card,
@@ -2146,35 +2165,55 @@ class Assistant(
         if (!partner) preamble(l, interaction, transcript, text)
         setPhase(l, AssistantPhase.SPEAKING)
         val voiceId = glassesVoice()
-        val card = if (display() && text.isNotEmpty()) answerCard(text) else null
-        val answer = netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, transcript, text, onGlasses = true, voiceId = voiceId, card = card != null))
-        val complete = voiceComplete(interaction, text, listen, card)
+        val (complete, card) = closing(l, interaction, text, listen, card = display() && text.isNotEmpty())
+        // A partner turn has no ev60: there the VARM alone has the text, and keeps all of it.
+        val answer = answerEvent(l, text, uncut = partner) { varm(interaction, transcript, it, onGlasses = true, voiceId = voiceId, card = card) }
         // Without simplified forwarding the VARM is acted on as it lands, so the text must be there before it.
         val events = when {
             partner -> listOf(answer)
             l.simplified -> listOf(answer, complete)
             else -> listOf(complete, answer)
         }
+        val spoke = l.spoke
         for (event in events) {
             sendNetEvent(l, m0, event)
             delay(20)
         }
         l.mux.send(m0, answerAlive(monoNanos() / 1_000_000), messageType = MT_NET_EVENT)
         pressTime.answered(ANSWERED_HOLD_MS)
+        say("Answer sent: VARM ${answer.size} bytes, " + if (partner) "no ev60" else "ev60 ${complete.size} bytes, card $card")
         say(if (text.isEmpty()) "Ended the turn without a word: every tool did what was asked" else "Answered in the glasses' voice${voiceId?.let { " ($it)" }.orEmpty()}: \"$text\"")
+        if (text.isNotEmpty() && interaction in l.unnamedPhoto) scope.launch { sendUntilSpoken(l, m0, interaction, events, spoke) }
+    }
+
+    /** The Display can stay silent on an answer about a photo: [events] go again until it says it speaks (ev416). */
+    private suspend fun sendUntilSpoken(l: Link, m0: Int, interaction: String, events: List<ByteArray>, spoke: Int) {
+        fun over() = link !== l || interaction in l.closed || l.spoke != spoke
+        for (again in 1..ANSWER_AGAIN) {
+            delay(SPEAKING_WAIT_MS)
+            if (over()) return
+            say("The glasses have not begun to speak (no ev416): sending the answer again, $again of $ANSWER_AGAIN")
+            for (event in events) {
+                if (runCatching { sendNetEvent(l, m0, event) }.isFailure) return
+                delay(20)
+            }
+        }
+        delay(SPEAKING_WAIT_MS)
+        if (!over()) say("The glasses never began to speak the answer for $interaction")
     }
 
     /** Stream phone speech; partner turns with simplified forwarding send the VARM before audio. */
     private suspend fun stream(
         l: Link, interaction: String, transcript: String, text: String, packets: List<OpusPacket>, complete: Boolean, listen: Boolean,
-        card: String? = null,
+        card: Boolean = false,
     ) {
         val mux = l.mux
         val m0 = checkNotNull(l.m0)
         val s0 = checkNotNull(l.s0)
         check(interaction !in l.partnerTurns || (link === l && l.partnerCanAnswer(interaction))) { "The glasses closed this 3p turn before playback" }
         if (interaction !in l.partnerTurns) preamble(l, interaction, transcript, text)
-        val answer = netEvent(EV_VOICE_ACTION_RESPONSE, varm(interaction, transcript, text, card = card != null))
+        val (closing, carded) = closing(l, interaction, text, listen, card, streamed = true)
+        val answer = answerEvent(l, text) { varm(interaction, transcript, it, card = carded) }
         val answerBeforeAudio = l.simplified && interaction in l.partnerTurns
         if (answerBeforeAudio) sendNetEvent(l, m0, answer)
         val mono = monoNanos() / 1_000_000
@@ -2212,7 +2251,7 @@ class Assistant(
         mux.send(s0, ByteArray(0), messageType = MT_STREAM_END)
         if (!l.simplified) sendNetEvent(l, m0, answer)
         // Without it the glasses stay in their answering state with the mic on, and never offer a follow-up.
-        if (complete) sendNetEvent(l, m0, voiceComplete(interaction, text, listen, card, streamed = true))
+        if (complete) sendNetEvent(l, m0, closing)
 
         val e389 = ThriftWriter().i64(1, currentTimeMillis()).i64(2, mono).i64(3, 7000).str(4, interaction).done()
         for (event in listOf(netEvent(EV_TTS_END_INFO, e389), answerAlive(mono))) {
@@ -2234,6 +2273,46 @@ class Assistant(
             streamed = streamed,
         ),
     )
+
+    /** Whether [event] goes to the glasses whole. */
+    private fun whole(l: Link, event: ByteArray) = l.protocol == 0 || event.size <= SEGMENT_BYTES
+
+    /**
+     * The answer's ev60, and whether it has a card. A Display on firmware 73073220053600080 never spoke or drew the one answer sent
+     * in pieces, so the card gives way until the event goes whole: first its spare copy of the answer, then the end of its text.
+     * An answer too long even without a card is said up to where it fits.
+     */
+    private fun closing(
+        l: Link, interaction: String, text: String, listen: Boolean, card: Boolean, streamed: Boolean = false,
+    ): Pair<ByteArray, Boolean> {
+        val bare = voiceComplete(interaction, text, listen, null, streamed)
+        if (!whole(l, bare)) {
+            val said = shorter(text).firstOrNull { whole(l, voiceComplete(interaction, it, listen, null, streamed)) } ?: return bare to false
+            say("The answer is too long for the glasses: ${said.length} of its ${text.length} characters go in ev60")
+            return voiceComplete(interaction, said, listen, null, streamed) to false
+        }
+        if (!card) return bare to false
+        val full = voiceComplete(interaction, text, listen, answerCard(text), streamed)
+        if (whole(l, full)) return full to true
+        for (shown in shorter(text)) {
+            val event = voiceComplete(interaction, text, listen, answerCard(text, shown, spoken = false), streamed)
+            if (whole(l, event)) return event to true
+        }
+        return bare to false
+    }
+
+    /** The answer's ev53 from [build], its text cut to go whole unless [uncut]: ev60 or the audio has all of it. */
+    private fun answerEvent(l: Link, text: String, uncut: Boolean = false, build: (String) -> ByteArray): ByteArray {
+        val full = netEvent(EV_VOICE_ACTION_RESPONSE, build(text))
+        if (uncut || whole(l, full)) return full
+        return shorter(text).map { netEvent(EV_VOICE_ACTION_RESPONSE, build(it)) }.firstOrNull { whole(l, it) } ?: full
+    }
+
+    /** [text], then ever shorter starts of it. */
+    private fun shorter(text: String): Sequence<String> = sequenceOf(text) +
+        generateSequence(text.length - CUT_STEP) { it - CUT_STEP }.takeWhile { it >= CUT_STEP }.map { end ->
+            text.take(if (text[end - 1].isHighSurrogate()) end - 1 else end).trimEnd() + "…"
+        }
 
     /** ev392 VoiceActionResponseMessage: the answer has gone. */
     private fun answerAlive(mono: Long) =
@@ -2504,6 +2583,9 @@ class Assistant(
         // Some pairs send the question's photo on "Sharing" just before it; a low-res one is about 13 KB.
         const val EARLY_IMAGE_MS = 10_000L
         const val UNNAMED_PHOTO_MS = 10_000L
+        // The glasses report that they speak within about 1 s of an answer.
+        const val SPEAKING_WAIT_MS = 4_000L
+        const val ANSWER_AGAIN = 2
         const val EARLY_MAX_BYTES = 2_000_000L
         // The glasses' OCR (ev65) follows the question within about 1.2 s.
         const val OCR_WAIT_MS = 2_500L
@@ -2606,6 +2688,17 @@ private fun List<ToolAction>.asAnswer() = joinToString { it.what }
 /** A turn whose diary answer is only its actions' names. */
 val TurnRecord.onlyActed: Boolean get() = actions.isNotEmpty() && answer == actions.asAnswer()
 
+/** The shuffle [words] ask for, in English; null when they ask for none. */
+private fun shuffleAsked(words: String): MediaControl? {
+    val all = words.lowercase().split(Regex("[^a-z]+")).toSet()
+    if ("shuffle" !in all && "shuffling" !in all) return null
+    return when {
+        all.any { it in setOf("off", "stop", "disable", "don") } -> MediaControl.SHUFFLE_OFF
+        all.any { it in setOf("on", "start", "enable") } -> MediaControl.SHUFFLE_ON
+        else -> null
+    }
+}
+
 /** What the glasses understand as pausing, resuming or skipping what plays. */
 private val MEDIA_CONTROLS = mapOf(
     "IN:PAUSE_MUSIC" to MediaControl.PAUSE, "IN:PAUSE_MEDIA" to MediaControl.PAUSE,
@@ -2625,6 +2718,9 @@ private const val MODE_LIVE_AI = 2L
 
 /** The most a NetEvent goes as in one piece, and the size of each piece of a bigger one, as the Meta app sends them. */
 private const val SEGMENT_BYTES = 1_024
+
+/** How many characters each try takes off an answer too long for one event. */
+private const val CUT_STEP = 20
 
 private const val LIVE_AI_NOTE =
     "This is Live AI: a continuous conversation while the wearer shows you what they see. The image is the camera's " +

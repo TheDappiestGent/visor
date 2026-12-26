@@ -68,6 +68,8 @@ internal const val EV_START_REMOTE_INTERACTION = 337
 internal const val EV_SESSION_STATE_UPDATE = 339
 internal const val EV_ON_PHONE_UNDERSTANDING = 342
 internal const val EV_REMOTE_INTERACTION_COMPLETE = 360
+// Not named in the app: comes as the glasses begin to speak an answer, {1 an id}.
+internal const val EV_SPEAKING = 416
 internal const val EV_TTS_START_INFO = 388
 internal const val EV_TTS_END_INFO = 389
 internal const val EV_KEEP_AIR_SESSION_ALIVE = 392
@@ -180,13 +182,14 @@ internal fun varm(
 
 /**
  * A simple card for a Display, as ev60's onDeviceUxMessage carries it: base64 of a compact AssistantTemplate
- * (type 0, a SimpleTemplate inside). The Display throws on a template without hideAfterMs.
+ * (type 0, a SimpleTemplate inside). The Display throws on a template without hideAfterMs. [shown] is what it draws of
+ * [text]; without [spoken] the card leaves out its own copy of the answer, which ev60 has anyway.
  */
-internal fun answerCard(text: String): String {
+internal fun answerCard(text: String, shown: String = text, spoken: Boolean = true): String {
     // The dialog card shows its title only, in a scrolling block: the answer. The Display shows the question itself.
-    val simple = ThriftWriter().str(1, text).done()
+    val simple = ThriftWriter().str(1, shown).done()
     val hideAfterMs = (8_000L + 60L * text.length).coerceAtMost(30_000L)
-    val template = ThriftWriter().i32(1, 0).str(2, simple).str(9, text).i64(10, hideAfterMs).done()
+    val template = ThriftWriter().i32(1, 0).str(2, simple).let { if (spoken) it.str(9, text) else it }.i64(10, hideAfterMs).done()
     return Base64.encode(template)
 }
 

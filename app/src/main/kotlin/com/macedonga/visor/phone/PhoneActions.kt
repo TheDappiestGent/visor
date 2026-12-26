@@ -23,6 +23,9 @@ import android.os.Looper
 import android.provider.MediaStore
 import android.service.media.MediaBrowserService
 import android.support.v4.media.MediaBrowserCompat
+import android.support.v4.media.session.MediaControllerCompat
+import android.support.v4.media.session.MediaSessionCompat
+import android.support.v4.media.session.PlaybackStateCompat
 import android.view.KeyEvent
 import com.macedonga.visor.R
 import com.macedonga.visor.core.assistant.MediaControl
@@ -52,11 +55,17 @@ import kotlinx.coroutines.withTimeoutOrNull
  * notification.
  */
 @Singleton
-class PhoneActions @Inject constructor(@ApplicationContext private val context: Context, private val spotify: SpotifySearch) : Phone {
+class PhoneActions @Inject constructor(@ApplicationContext private val context: Context, private val spotify: SpotifySearch, private val tidal: Tidal) : Phone {
     private val pm = context.packageManager
     private val listener = ComponentName(context, MirrorListener::class.java)
     private val prefs = context.getSharedPreferences("phone_actions", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
+
+    /** Whether shuffle is on when an app's shuffle button looks so, as its presses showed. */
+    private val shuffleLooks = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
+
+    /** What Visor last set shuffle to, by app: all there is to go by when the button always looks the same. */
+    private val shuffleSet = java.util.concurrent.ConcurrentHashMap<String, Boolean>()
 
     private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val notes: SharedFlow<String> = _notes.asSharedFlow()
@@ -74,7 +83,19 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         return open(intent, DIRECTIONS_ID, context.getString(R.string.phone_directions, destination), app)
     }
 
-    override suspend fun play(query: String, app: String): PhoneDone {
+    override suspend fun play(query: String, app: String, shuffle: Boolean): PhoneDone {
+        val done = start(query, app)
+        if (!shuffle || done.failure != null || done.opened || done.tapToOpen) return done
+        val c = sessions()?.let { s -> s.firstOrNull { it.playing() && label(it.packageName) == done.app } } ?: return done.copy(gaveUp = "not shuffled")
+        shuffle(c, true, playing = true)?.let { return done.copy(gaveUp = "not shuffled, $it") }
+        // Shuffle keeps the track that plays: the next one is the first by chance.
+        val first = c.item()
+        c.transportControls.skipToNext()
+        withTimeoutOrNull(RESUME_WAIT_MS) { while (c.item() == first) delay(POLL_MS) }
+        return played(c.packageName, done.app, c).let { it.copy(playing = "$query, shuffled, now ${it.playing}") }
+    }
+
+    private suspend fun start(query: String, app: String): PhoneDone {
         val sessions = sessions()
         val pkg = (if (app.isNotEmpty()) named(app, sessions) else chosen(sessions))
             ?: return PhoneDone("", if (app.isNotEmpty()) "there is no app called $app on the phone" else "no app was named and none played lately; ask which one")
@@ -87,6 +108,13 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
             prefs.edit().putString(LAST, pkg).apply()
             note("Playing ${track.name} in $label")
             return PhoneDone(label, playing = track.name)
+        }
+        // TIDAL finds it itself. Behind a locked screen its link may wait for a tap: the ways below need none.
+        var waits: PhoneDone? = null
+        if (pkg == Tidal.PACKAGE && query.isNotEmpty() && tidal.ready) tidal.find(query)?.let { item ->
+            val done = playTidal(item)
+            if (done.failure == null && !done.tapToOpen) return done
+            waits = done.takeIf { it.tapToOpen }
         }
         // The step that did not play it, for the answer.
         var gaveUp = ""
@@ -109,6 +137,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
                 main.post { browser.disconnect() }
             }
         }
+        waits?.let { return it }
         // Then the app itself, opened on the search.
         val search = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).setPackage(pkg)
             .putExtra(SearchManager.QUERY, query)
@@ -117,6 +146,34 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         if (pm.resolveActivity(search, 0) == null) return PhoneDone(label, "$label does not take searches from other apps", gaveUp = gaveUp)
         prefs.edit().putString(LAST, pkg).apply()
         return open(search, PLAY_ID, context.getString(R.string.phone_play, query.ifEmpty { label }), label).copy(gaveUp = gaveUp)
+    }
+
+    /** Opens [item] in the TIDAL app by its link and waits for it to play there; a link that only opened it says so. */
+    suspend fun playTidal(item: TidalItem): PhoneDone {
+        val label = label(Tidal.PACKAGE)
+        val link = item.links.map { Intent(Intent.ACTION_VIEW, Uri.parse(it)).setPackage(Tidal.PACKAGE) }
+            .firstOrNull { pm.resolveActivity(it, PackageManager.MATCH_DEFAULT_ONLY) != null }
+            ?: return PhoneDone(label, "the TIDAL app is not on the phone, or does not open its links")
+        fun session() = sessions()?.firstOrNull { it.packageName == Tidal.PACKAGE }
+        val before = session()?.takeIf { it.playing() }?.item()
+        val done = open(link, PLAY_ID, context.getString(R.string.phone_play, item.name), label)
+        if (done.failure != null) return done
+        prefs.edit().putString(LAST, Tidal.PACKAGE).apply()
+        val how = if (link.dataString == item.links.last()) "its page" else "its autoplay link"
+        val playing = withTimeoutOrNull(OPEN_WAIT_MS) {
+            var c: MediaController? = null
+            while (c == null) {
+                delay(POLL_MS)
+                c = session()?.takeIf { it.playing() && (before == null || it.item() != before) }
+            }
+            c
+        }
+        if (playing != null) return played(Tidal.PACKAGE, label, playing).let { d ->
+            // Said with the track, or the answer doubts that it is from there.
+            if (item.kind == "playlists" || item.kind == "albums") d.copy(playing = "the ${item.kind.dropLast(1)} \"${item.name.trim()}\", now ${d.playing}") else d
+        }
+        note("$label got $how for \"${item.name}\" and did not start it${if (done.tapToOpen) ", the phone being locked or Visor in the background" else ""}")
+        return done.copy(gaveUp = "$label did not start it by itself")
     }
 
     override suspend fun control(control: MediaControl): PhoneDone {
@@ -131,6 +188,9 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
             note("${control.what}: media key sent")
             return PhoneDone("")
         }
+        if (control == MediaControl.SHUFFLE_ON || control == MediaControl.SHUFFLE_OFF) {
+            return PhoneDone(label(c.packageName), shuffle(c, control == MediaControl.SHUFFLE_ON))
+        }
         val t = c.transportControls
         when (control) {
             MediaControl.PAUSE -> t.pause()
@@ -139,6 +199,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
             MediaControl.PREVIOUS -> t.skipToPrevious()
             MediaControl.STOP -> t.stop()
             MediaControl.RESTART -> t.seekTo(0)
+            MediaControl.SHUFFLE_ON, MediaControl.SHUFFLE_OFF -> Unit
         }
         note("${control.what} in ${c.packageName}")
         // An app may take play and stay paused (one that plays only on screen): then it did not work.
@@ -161,8 +222,76 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         )
     }
 
+    /**
+     * Shuffle in [c]'s app: the session's own mode when it takes one, else the shuffle button it shows in the media
+     * controls. Never both: TIDAL has only the button, and its mode reads off whatever it does. Null once done, else why not.
+     */
+    private suspend fun shuffle(c: MediaController, on: Boolean, playing: Boolean = false): String? {
+        val label = label(c.packageName)
+        note("Shuffle ${if (on) "on" else "off"} in $label: actions ${c.playbackState?.actions?.toString(16)}, buttons ${c.playbackState?.customActions.orEmpty().map { it.action }}")
+        val takesMode = (c.playbackState?.actions ?: 0L) and PlaybackStateCompat.ACTION_SET_SHUFFLE_MODE != 0L
+        if (!takesMode && c.shuffleButton() != null) return pressShuffle(c, label, on, playing)
+        val compat = withContext(Dispatchers.Main) {
+            runCatching { MediaControllerCompat(context, MediaSessionCompat.Token.fromToken(c.sessionToken)) }.getOrNull()
+        } ?: return "$label does not let other apps turn shuffle on or off"
+        // The mode is read over a second binder, which comes a moment later.
+        withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!compat.isSessionReady) delay(POLL_MS) }
+        fun isSo() = compat.isSessionReady && compat.shuffleMode != PlaybackStateCompat.SHUFFLE_MODE_INVALID &&
+            (compat.shuffleMode != PlaybackStateCompat.SHUFFLE_MODE_NONE) == on
+        if (isSo()) return null
+        compat.transportControls.setShuffleMode(if (on) PlaybackStateCompat.SHUFFLE_MODE_ALL else PlaybackStateCompat.SHUFFLE_MODE_NONE)
+        if (withTimeoutOrNull(SHUFFLE_WAIT_MS) { while (!isSo()) delay(POLL_MS); true } == true) return null.also { note("$label took the shuffle mode") }
+        note("$label did not take the shuffle mode")
+        return "$label does not let other apps turn shuffle on or off"
+    }
+
+    private fun MediaController.shuffleButton() =
+        playbackState?.customActions.orEmpty().firstOrNull { "shuffle" in "${it.action} ${it.name}".lowercase() }
+
+    /**
+     * Presses [c]'s shuffle button until it looks [on]: it only turns shuffle over, and its picture says which way it
+     * stands. One that always looks the same is pressed when shuffle is asked for by itself, as the wearer hears that it is
+     * wrong, and for a playlist ([playing]) only when Visor did not leave it so.
+     */
+    private suspend fun pressShuffle(c: MediaController, label: String, on: Boolean, playing: Boolean): String? {
+        fun look() = c.shuffleButton()?.let { b ->
+            val picture = runCatching { pm.getResourcesForApplication(c.packageName).getResourceEntryName(b.icon) }.getOrDefault(b.icon.toString())
+            "$picture ${b.name}"
+        }.orEmpty()
+        // By the words in the picture's name, else as an earlier press left it.
+        fun stands(look: String): Boolean? {
+            val words = look.lowercase().split(Regex("[^a-z]+"))
+            return if (words.any { it in OFF_WORDS }) false else if (words.any { it in ON_WORDS }) true else shuffleLooks[c.packageName + look]
+        }
+        fun order() = c.queue.orEmpty().map { it.description.mediaId ?: it.description.title?.toString() }
+        repeat(2) {
+            val button = c.shuffleButton() ?: return "$label shows no shuffle button now"
+            val look = look()
+            val order = order()
+            if (stands(look) == on) return null.also { note("$label's shuffle button already shows \"$look\"") }
+            if (stands(look) == null && playing && shuffleSet[c.packageName] == on) return null.also { note("$label's shuffle was left so; its button shows \"$look\"") }
+            c.transportControls.sendCustomAction(button, button.extras)
+            fun reordered() = order.isNotEmpty() && order().let { it.isNotEmpty() && it != order }
+            withTimeoutOrNull(BUTTON_WAIT_MS) { while (look() == look && !reordered()) delay(POLL_MS) }
+            val now = look()
+            note("$label's shuffle button pressed: \"$look\", then \"$now\"; the queue of ${order.size} ${if (reordered()) "has another order" else "kept its order"}")
+            shuffleSet[c.packageName] = on
+            // TIDAL was seen to take the press and show nothing of it.
+            if (now == look) return null
+            // Its picture says nothing in words: it stood the other way, or it would not have been asked for.
+            if (stands(now) == null) {
+                shuffleLooks[c.packageName + now] = on
+                shuffleLooks[c.packageName + look] = !on
+            }
+            if (stands(now) == on) return null
+        }
+        return "$label's shuffle button does not stay ${if (on) "on" else "off"}"
+    }
+
     private fun played(pkg: String, label: String, c: MediaController): PhoneDone {
         prefs.edit().putString(LAST, pkg).apply()
+        // It plays, so nothing waits for a tap.
+        context.getSystemService(NotificationManager::class.java).cancel(PLAY_ID)
         val d = c.metadata?.description
         val what = listOfNotNull(d?.title, d?.subtitle).filter { it.isNotBlank() }.joinToString(" · ")
         note("$label plays ${what.ifEmpty { "something" }}")
@@ -260,6 +389,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         return sessions?.firstOrNull { it.playing() }?.packageName
             ?: sessions?.firstOrNull()?.packageName
             ?: prefs.getString(LAST, null)?.takeIf { it in apps }
+            ?: Tidal.PACKAGE.takeIf { tidal.ready && it in apps }
             ?: apps.singleOrNull()
     }
 
@@ -332,8 +462,13 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         const val PLAY_ID = 12
         const val LAST = "last_player"
         const val PLAY_WAIT_MS = 6_000L
+        const val OPEN_WAIT_MS = 8_000L
         const val POLL_MS = 250L
         const val RESUME_WAIT_MS = 3_000L
+        const val SHUFFLE_WAIT_MS = 1_500L
+        const val BUTTON_WAIT_MS = 3_000L
+        val ON_WORDS = setOf("on", "active", "enabled", "selected", "filled", "checked")
+        val OFF_WORDS = setOf("off", "inactive", "disabled", "unselected", "unchecked")
         const val BROWSE_MS = 5_000L
 
         fun simple(name: String) = name.lowercase().filter { it.isLetterOrDigit() }

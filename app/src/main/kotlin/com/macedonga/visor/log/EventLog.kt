@@ -24,6 +24,7 @@ import com.macedonga.visor.core.session.LinkState
 import com.macedonga.visor.core.settings.GlassesSettings
 import com.macedonga.visor.core.transport.LeKeeper
 import com.macedonga.visor.phone.PhoneActions
+import com.macedonga.visor.phone.Tidal
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.time.LocalDate
@@ -93,6 +94,7 @@ class LogFeed @Inject constructor(
     hearing: Hearing,
     shutter: Shutter,
     phone: PhoneActions,
+    tidal: Tidal,
     chatGpt: ChatGptPlan,
 ) {
 
@@ -132,6 +134,7 @@ class LogFeed @Inject constructor(
             "Hearing: " to hearing.notes,
             "Capture: " to shutter.notes,
             "Phone: " to phone.notes,
+            "TIDAL: " to tidal.notes,
             "Custom wake word: " to assistant.wakeWord.notes,
             "ChatGPT: " to chatGpt.notes,
         ).forEach { (tag, notes) -> scope.launch { notes.collect { add(tag + it) } } }

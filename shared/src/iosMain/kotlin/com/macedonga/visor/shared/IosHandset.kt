@@ -125,7 +125,7 @@ internal class IosHandset(private val log: (String) -> Unit) : Handset {
         ringer.close()
     }
 
-    override fun offers(tool: String): Boolean = tool !in setOf("recent_calls", "messages", "reply_message")
+    override fun offers(tool: String): Boolean = tool !in setOf("react_to_text", "recent_calls", "messages", "reply_message")
 
     override suspend fun call(who: String, kind: String, whatsApp: Boolean): HandsetDone {
         if (calls.calls.any { (it as? CXCall)?.hasEnded == false }) return HandsetDone("A call is already under way on the phone.", failed = true)

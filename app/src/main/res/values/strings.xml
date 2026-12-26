@@ -379,6 +379,8 @@
     <string name="meta_ai_previous">Previous track</string>
     <string name="meta_ai_stop">Stop</string>
     <string name="meta_ai_restart">Start over</string>
+    <string name="meta_ai_shuffle_on">Shuffle on</string>
+    <string name="meta_ai_shuffle_off">Shuffle off</string>
     <string name="meta_ai_hyperlapse">Record hyperlapse</string>
     <string name="meta_ai_memories">Memories</string>
     <string name="memories_empty">No memories yet</string>
@@ -1275,6 +1277,14 @@
     <string name="spotify_title" translatable="false">Spotify</string>
     <string name="spotify_client_id">Client ID</string>
     <string name="spotify_client_secret">Client secret</string>
+    <string name="tidal_title" translatable="false">TIDAL</string>
+    <string name="tidal_account">TIDAL account</string>
+    <string name="tidal_sign_in">Sign in</string>
+    <string name="tidal_sign_out">Sign out</string>
+    <string name="tidal_waiting">Try again</string>
+    <string name="tidal_as_spotify">Show TIDAL as Spotify</string>
+    <string name="tidal_as_spotify_why">The glasses may only offer playlists for Spotify. This tells them Spotify is playing when TIDAL is.</string>
+    <string name="tidal_how">Create an app at developer.tidal.com. Give it the redirect address %1$s and the scopes user.read, search.read, playlists.read and collection.read, then enter its Client ID here.</string>
     <string name="phone_steady">Phone stabilization</string>
     <string name="keep_on_glasses">Keep photos and videos on the glasses</string>
     <string name="confirm_on_display">Confirm calls and texts on the Display</string>
