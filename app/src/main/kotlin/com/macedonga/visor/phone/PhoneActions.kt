@@ -38,7 +38,6 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
 import java.text.Normalizer
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.delay
@@ -62,9 +61,6 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
     private val prefs = context.getSharedPreferences("phone_actions", Context.MODE_PRIVATE)
     private val main = Handler(Looper.getMainLooper())
 
-    /** TIDAL's app turned a shuffle down since Visor started. */
-    @Volatile private var tidalKeepsShuffle = false
-
     private val _notes = MutableSharedFlow<String>(extraBufferCapacity = 32, onBufferOverflow = BufferOverflow.DROP_OLDEST)
     val notes: SharedFlow<String> = _notes.asSharedFlow()
 
@@ -82,39 +78,15 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
     }
 
     override suspend fun play(query: String, app: String, shuffle: Boolean): PhoneDone {
-        if (shuffle) mixed(query, app)?.let { return it }
         val done = start(query, app)
         if (!shuffle || done.failure != null || done.opened || done.tapToOpen) return done
         val c = sessions()?.let { s -> s.firstOrNull { it.playing() && label(it.packageName) == done.app } } ?: return done.copy(gaveUp = "not shuffled")
-        shuffle(c, true)?.let { why ->
-            // The app has none to give: then a shuffled copy, from now on at once.
-            if (c.packageName == Tidal.PACKAGE && !tidalKeepsShuffle) {
-                tidalKeepsShuffle = true
-                mixed(query, app)?.let { return it }
-            }
-            return done.copy(gaveUp = "not shuffled, $why")
-        }
+        shuffle(c, true)?.let { return done.copy(gaveUp = "not shuffled, $it") }
         // Shuffle keeps the track that plays: the next one is the first by chance.
         val first = c.item()
         c.transportControls.skipToNext()
         withTimeoutOrNull(RESUME_WAIT_MS) { while (c.item() == first) delay(POLL_MS) }
         return played(c.packageName, done.app, c)
-    }
-
-    /** TIDAL's [query] from a shuffled copy, once its app has turned shuffle down; null to try the other way. */
-    private suspend fun mixed(query: String, app: String): PhoneDone? {
-        if (!tidalKeepsShuffle || !tidal.ready || query.isEmpty()) return null
-        val sessions = sessions()
-        if ((if (app.isNotEmpty()) named(app, sessions) else chosen(sessions)) != Tidal.PACKAGE) return null
-        val item = tidal.find(query) ?: return null
-        val copy = runCatching { tidal.shuffled(item) }.getOrElse {
-            if (it is CancellationException) throw it
-            note("No shuffled copy of \"${item.name}\": ${it.message}")
-            val done = playTidal(item)
-            return done.copy(gaveUp = listOf("not shuffled, ${it.message}", done.gaveUp).filter(String::isNotEmpty).joinToString("; "))
-        }
-        val done = playTidal(copy)
-        return if (done.playing.isEmpty()) done else done.copy(playing = "${item.name}, shuffled, starting with ${done.playing}")
     }
 
     private suspend fun start(query: String, app: String): PhoneDone {
@@ -267,7 +239,7 @@ class PhoneActions @Inject constructor(@ApplicationContext private val context: 
         val button = buttons().firstOrNull { "shuffle" in "${it.action} ${it.name}".lowercase() }
         if (button == null) {
             note("$label did not take the shuffle mode and shows no shuffle button")
-            return "$label does not let other apps turn shuffle on or off" + if (c.packageName == Tidal.PACKAGE && on) "; ask to shuffle a playlist by its name instead" else ""
+            return "$label does not let other apps turn shuffle on or off"
         }
         // The button turns it over, and with no mode to read nothing says which way it stands.
         val looks = buttons().map { "${it.action}${it.name}${it.icon}" }

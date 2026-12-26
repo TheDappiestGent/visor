@@ -1284,7 +1284,7 @@
     <string name="tidal_waiting">Try again</string>
     <string name="tidal_as_spotify">Show TIDAL as Spotify</string>
     <string name="tidal_as_spotify_why">The glasses may only offer playlists for Spotify. This tells them Spotify is playing when TIDAL is.</string>
-    <string name="tidal_how">Create an app at developer.tidal.com. Give it the redirect address %1$s and the scopes user.read, search.read, playlists.read, playlists.write and collection.read, then enter its Client ID here.</string>
+    <string name="tidal_how">Create an app at developer.tidal.com. Give it the redirect address %1$s and the scopes user.read, search.read, playlists.read and collection.read, then enter its Client ID here.</string>
     <string name="phone_steady">Phone stabilization</string>
     <string name="keep_on_glasses">Keep photos and videos on the glasses</string>
     <string name="confirm_on_display">Confirm calls and texts on the Display</string>
