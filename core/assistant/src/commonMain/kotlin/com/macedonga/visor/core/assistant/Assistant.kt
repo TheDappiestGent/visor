@@ -592,6 +592,9 @@ class Assistant(
         }
         // Interactions whose answer has been spoken: what is said after is a follow-up.
         val answered: MutableSet<String> = concurrentSet()
+        // Questions answered with a photo no request had named yet, and those the glasses began to speak the answer of.
+        val unnamedPhoto: MutableSet<String> = concurrentSet()
+        val spoken: MutableSet<String> = concurrentSet()
         // Interactions the glasses have closed: an answer that comes later would talk over the next one.
         val closed: MutableSet<String> = concurrentSet()
         // The closed ones whose answer stops where it is. A session turn that only completed is not among them: its
@@ -1173,6 +1176,11 @@ class Assistant(
             EV_EXTERNAL_TRANSCRIPTION_REQUEST -> externalTranscription(l, event.body)
             EV_MCP_RESPONSE -> glassesReply(l, event.body)
             EV_REMOTE_INTENT_RESPONSE -> handoverReply(l, event.body)
+            EV_SPEAKING -> {
+                val id = runCatching { Thrift.loads(event.body)[1].asText() }.getOrDefault("")
+                l.spoken.add(id)
+                say("The glasses speak the answer for $id")
+            }
             else -> say("${eventName(event.id)} (${event.id}), ${event.body.size} bytes ${describe(event.body)}")
         }
     }
@@ -2392,6 +2400,13 @@ class Assistant(
                 return it
             }
         }
+        if (!visual.glassesCaptured) glassesPhotos.takeNewest(UNNAMED_PHOTO_MS)?.let { bytes ->
+            modelJpeg(bytes)?.let {
+                say("The photo had come just before the question on svc53, ${bytes.size / 1000} KB")
+                l.unnamedPhoto.add(interaction)
+                return it
+            }
+        }
         visual.inline?.let { bytes ->
             modelJpeg(bytes)?.let {
                 say("The photo came inside the request, ${bytes.size / 1000} KB")
@@ -2723,6 +2738,23 @@ class Assistant(
         l.mux.send(m0, answerAlive(monoNanos() / 1_000_000), messageType = MT_NET_EVENT)
         pressTime.answered(ANSWERED_HOLD_MS)
         say(if (text.isEmpty()) "Ended the turn without a word" else "Answered in the glasses' voice${voiceId?.let { " ($it)" }.orEmpty()}, ${text.length} characters")
+        if (text.isNotEmpty() && interaction in l.unnamedPhoto) scope.launch { sendUntilSpoken(l, m0, interaction, events) }
+    }
+
+    /**
+     * The glasses drop an answer that comes less than about 7 s after such a photo, probably because their own request
+     * for the question has not gone out yet, and speak the same one sent again: [events] go until they say they speak.
+     */
+    private suspend fun sendUntilSpoken(l: Link, m0: Int, interaction: String, events: List<ByteArray>) {
+        for (again in 1..ANSWER_AGAIN) {
+            delay(SPEAKING_WAIT_MS)
+            if (link !== l || interaction in l.spoken || interaction in l.closed || l.voiced != interaction) return
+            say("The glasses have not begun to speak: sending the answer again, $again of $ANSWER_AGAIN")
+            for (event in events) {
+                if (runCatching { sendNetEvent(l, m0, event) }.isFailure) return
+                delay(20)
+            }
+        }
     }
 
     /**
@@ -3271,6 +3303,10 @@ class Assistant(
         // Some pairs send the question's photo on "Sharing" just before it; a low-res one is about 13 KB.
         const val EARLY_IMAGE_MS = 10_000L
         const val EARLY_MAX_BYTES = 2_000_000L
+        const val UNNAMED_PHOTO_MS = 10_000L
+        // The glasses say that they speak within about 1 s of an answer they take.
+        const val SPEAKING_WAIT_MS = 1_500L
+        const val ANSWER_AGAIN = 7
         // The glasses' OCR (ev65) follows the question within about 1.2 s, mostly within half a second. Not every
         // photo gets one; whether requiresOcr false means none comes is not known, so that still waits a little.
         const val OCR_WAIT_MS = 1_500L

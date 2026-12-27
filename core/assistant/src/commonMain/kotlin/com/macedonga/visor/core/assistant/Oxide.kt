@@ -76,6 +76,8 @@ internal const val EV_KEEP_AIR_SESSION_ALIVE = 392
 internal const val EV_EXTERNAL_TRANSCRIPTION_REQUEST = 341
 // CarbonCrossSurfaceMessage: the glasses' tool registry sync, sent at connect while their developer mode is on.
 internal const val EV_CARBON_CROSS_SURFACE = 396
+// Seen in the logs as the glasses begin to speak an answer: {1 interactionId}.
+internal const val EV_SPEAKING = 416
 // The glasses' own tools and intents, run for a Display turn (see GlassesTools.kt).
 internal const val EV_REMOTE_INTENT_REQUEST = 380
 internal const val EV_REMOTE_INTENT_RESPONSE = 381
