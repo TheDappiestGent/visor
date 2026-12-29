@@ -1428,7 +1428,9 @@ class Assistant(
         // is open, the newest ev57 is kept, already claimed, and acted on once it ends. Not a
         // follow-up's, nor a partner voice's: there the glasses keep the microphone open past the question.
         val waited = l.early.remove(interaction) != null
-        if (!held && !waited && !l.claimed.add(interaction)) return
+        if (!held && !waited && !l.claimed.add(interaction)) {
+            return say("The glasses' own request for a question already taken: ${describe(body)}")
+        }
         val stream = micEnded
         val midPress = partner == null && !l.foreign && !l.sessionTurn && m[11] !in FOLLOW_UP_INVOCATIONS
         if (!held && midPress && stream != null && !stream.isCompleted && l.listening != null) {
@@ -2751,6 +2753,7 @@ class Assistant(
         for (again in 1..ANSWER_AGAIN) {
             delay(SPEAKING_WAIT_MS)
             if (link !== l || interaction in l.spoken || interaction in l.closed || l.voiced != interaction) return
+            if (again == 1) say("The answer's events: ${events.joinToString { "${it.size} bytes" }}")
             say("The glasses have not begun to speak: sending the answer again, $again of $ANSWER_AGAIN")
             for (event in events) {
                 if (runCatching { sendNetEvent(l, m0, event) }.isFailure) return

@@ -466,6 +466,7 @@ class PhoneMessages @Inject constructor(
             while (c.moveToNext()) {
                 val type = c.getString(0).orEmpty()
                 if (type.startsWith("image/")) media += Media("$MMS_PARTS/${c.getLong(2)}", if (type == "image/gif") ATTACHED_GIF else ATTACHED_PHOTO, type)
+                if (type.startsWith("video/")) media += Media("$MMS_PARTS/${c.getLong(2)}", ATTACHED_VIDEO, type)
                 when {
                     type == "text/plain" -> c.getString(1)?.let { if (text.isNotEmpty()) text.append('\n'); text.append(it) }
                     type.startsWith("image/") -> kind = kind ?: context.getString(R.string.texts_photo)
@@ -559,6 +560,7 @@ class PhoneMessages @Inject constructor(
         private const val DEFAULT_MESSAGES = 25
         private const val MAX_MESSAGES = 100
         private const val ATTACHED_PHOTO = 2L
+        private const val ATTACHED_VIDEO = 3L
         private const val ATTACHED_GIF = 5L
         private const val SERVICE_SMS = 1L
         private const val SERVICE_MMS = 2L

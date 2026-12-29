@@ -164,6 +164,7 @@ class DataFetcher @Inject constructor(
                 } ?: error("no frame in the video")
                 val jpeg = ByteArrayOutputStream().also { frame.compress(Bitmap.CompressFormat.JPEG, DEFAULT_QUALITY, it) }.toByteArray()
                 sendAll(mux, reply, jpeg, DEFAULT_CHUNK, false)
+                log.add("Fetch: a chat's video ($mime) went to the Display as its first frame, ${jpeg.size} bytes")
                 jpeg.size.toLong()
             } else if (mime.startsWith("image/")) {
                 val photo = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("it could not be opened")
