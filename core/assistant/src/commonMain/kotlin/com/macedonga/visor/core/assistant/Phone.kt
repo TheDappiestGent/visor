@@ -17,8 +17,11 @@ interface Phone {
     /** The map apps the wearer can name for a route. Empty where the phone itself picks the app. */
     val mapApps: List<String> get() = emptyList()
 
-    /** [query] in the music app named [app], or in the one the wearer uses when [app] is empty; an empty query plays anything. */
-    suspend fun play(query: String, app: String): PhoneDone
+    /**
+     * [query] in the music app named [app], or in the one the wearer uses when [app] is empty; an empty query plays anything.
+     * With [shuffle] in shuffled order; [PhoneDone.gaveUp] says so when it plays but not shuffled.
+     */
+    suspend fun play(query: String, app: String, shuffle: Boolean = false): PhoneDone
 
     /** The app called [name], in the phone's language or its own; [PhoneDone.choices] when no single one is called exactly that. */
     suspend fun openApp(name: String): PhoneDone
@@ -58,6 +61,8 @@ enum class MediaControl(val what: String, val done: String) {
     PREVIOUS("Previous track", "the previous track plays"),
     STOP("Stop", "the music has stopped"),
     RESTART("Start over", "the track starts over"),
+    SHUFFLE_ON("Shuffle on", "shuffle is on"),
+    SHUFFLE_OFF("Shuffle off", "shuffle is off"),
 }
 
 /** The line in the diary for [control] done in [done]'s app. */
@@ -84,6 +89,7 @@ internal class PhoneTools(private val phone: Phone) {
             schema(
                 "query" to text("What to play as the wearer asked for it: a song, artist, album, playlist, genre, podcast or station. Empty for anything."),
                 "app" to text("The app the wearer named; empty for the one they use."),
+                "shuffle" to JSONObject().put("type", "boolean").put("description", "True only when the wearer asks to shuffle it; leave the word shuffle out of the query."),
                 required = "query",
             ),
         ),
@@ -92,7 +98,7 @@ internal class PhoneTools(private val phone: Phone) {
             schema("name" to text("The app's name as the wearer said it."), required = "name"),
         ),
         Triple(
-            "media_control", "Pause, resume, skip or stop what plays on the phone. A request to play or turn on music with no title is resume, when music is paused. Never say it is done without calling this tool; say only what its result says.",
+            "media_control", "Pause, resume, skip, stop or shuffle what plays on the phone. To shuffle a playlist, album or artist the wearer names, use play_media instead. A request to play or turn on music with no title is resume, when music is paused. Never say it is done without calling this tool; say only what its result says.",
             schema("action" to text("What to do.", *MediaControl.entries.map { it.name.lowercase() }.toTypedArray()), required = "action"),
         ),
         Triple("now_playing", "What plays on the phone now.", schema()),
@@ -115,7 +121,7 @@ internal class PhoneTools(private val phone: Phone) {
         }
         "play_media" -> {
             val query = input.optString("query").trim()
-            phone.play(query, input.optString("app").trim()).let { done ->
+            phone.play(query, input.optString("app").trim(), input.optBoolean("shuffle")).let { done ->
                 // Which step gave up, for the answer to say.
                 val why = done.gaveUp.takeIf { it.isNotEmpty() }?.let { ": $it" }.orEmpty()
                 told(done) {
@@ -123,8 +129,8 @@ internal class PhoneTools(private val phone: Phone) {
                         // The negative first: a small model reads "open on the search" as "playing".
                         it.tapToOpen -> "Nothing is playing yet$why. ${it.app} needs a tap: a notification on the phone opens it on the search."
                         it.opened -> "Nothing is playing yet$why. ${it.app} is open on the phone on the search; the wearer picks the song there."
-                        it.playing.isNotEmpty() -> "Playing in ${it.app}: ${it.playing}."
-                        else -> "Playing in ${it.app}."
+                        it.playing.isNotEmpty() -> "Playing in ${it.app}: ${it.playing}$why."
+                        else -> "Playing in ${it.app}$why."
                     }
                 } to ToolAction(
                     done.app, if (query.isEmpty()) "Play" else "Play · $query", done.failure == null && !done.opened && !done.tapToOpen,
@@ -169,7 +175,7 @@ internal class PhoneTools(private val phone: Phone) {
             "directions" to "directions opens the route to a place in the map app",
             "play_media" to "play_media plays music, podcasts or radio in a phone app",
             "open_app" to "open_app opens an app",
-            "media_control" to "media_control pauses, resumes or skips what plays",
+            "media_control" to "media_control pauses, resumes, skips or shuffles what plays",
             "now_playing" to "now_playing says what plays",
         )
 

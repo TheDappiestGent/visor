@@ -426,6 +426,8 @@
     <string name="meta_ai_previous">Предыдущий трек</string>
     <string name="meta_ai_stop">Стоп</string>
     <string name="meta_ai_restart">Сначала</string>
+    <string name="meta_ai_shuffle_on">Перемешивание включено</string>
+    <string name="meta_ai_shuffle_off">Перемешивание выключено</string>
     <string name="meta_ai_hyperlapse">Снять гиперлапс</string>
     <string name="meta_ai_memories">Память</string>
     <string name="memories_empty">Пока ничего не запомнено</string>
@@ -1372,6 +1374,11 @@
     <string name="spotify_client_id">ID клиента</string>
     <string name="spotify_client_secret">Секрет клиента</string>
     <string name="youtube_music_api_key">Ключ API</string>
+    <string name="tidal_account">Аккаунт TIDAL</string>
+    <string name="tidal_sign_in">Войти</string>
+    <string name="tidal_sign_out">Выйти</string>
+    <string name="tidal_waiting">Повторить</string>
+    <string name="tidal_how">Создайте приложение на developer.tidal.com. Укажите адрес перенаправления %1$s и области доступа user.read, search.read, playlists.read и collection.read, затем введите здесь его Client ID.</string>
     <string name="phone_steady">Стабилизация на телефоне</string>
     <string name="keep_on_glasses">Оставлять фото и видео на очках</string>
     <string name="confirm_on_display">Подтверждать звонки и сообщения на Display</string>

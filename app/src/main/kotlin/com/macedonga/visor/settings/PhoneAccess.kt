@@ -34,6 +34,7 @@ import com.macedonga.visor.core.media.wifiDirectAllowed
 import com.macedonga.visor.core.media.wifiDirectPermissions
 import com.macedonga.visor.notify.MirrorListener
 import com.macedonga.visor.phone.SpotifySearch
+import com.macedonga.visor.phone.Tidal
 import com.macedonga.visor.phone.YouTubeMusicSearch
 import com.macedonga.visor.phone.associateCompanion
 import com.macedonga.visor.phone.companionAssociated
@@ -120,6 +121,7 @@ class PhoneAccessModel @Inject constructor(
     private val search: SpotifySearch,
     val assistant: AssistantConfigStore,
     private val ytSearch: YouTubeMusicSearch,
+    val tidal: Tidal,
 ) : ViewModel() {
     val spotify = object : SpotifyKeys {
         override var clientId by search::clientId
@@ -134,7 +136,7 @@ class PhoneAccessModel @Inject constructor(
     fun address(): String? = (connection.state.value.target?.link as? GlassesLink.Bluetooth)?.address
 }
 
-/** The shared page over Android's permissions, its listener and companion pages, and the Spotify and YouTube Music keys. */
+/** The shared page over Android's permissions, its listener and companion pages, the Spotify and YouTube Music keys and TIDAL. */
 @Composable
 fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
     val context = LocalContext.current
@@ -175,6 +177,7 @@ fun PhoneAccessScreen(model: PhoneAccessModel = hiltViewModel()) {
         assistant = model.assistant,
         uses = PhoneData.entries,
         youtubeMusic = model.youtubeMusic,
+        tidal = model.tidal,
     )
 }
 

@@ -394,6 +394,8 @@
     <string name="meta_ai_previous">上一首</string>
     <string name="meta_ai_stop">停止</string>
     <string name="meta_ai_restart">重新开始</string>
+    <string name="meta_ai_shuffle_on">随机播放已开启</string>
+    <string name="meta_ai_shuffle_off">随机播放已关闭</string>
     <string name="meta_ai_hyperlapse">拍摄延时视频</string>
     <string name="meta_ai_memories">记忆</string>
     <string name="memories_empty">还没有记忆</string>
@@ -1277,6 +1279,11 @@
     <string name="spotify_client_id">客户端 ID</string>
     <string name="spotify_client_secret">客户端密钥</string>
     <string name="youtube_music_api_key">API 密钥</string>
+    <string name="tidal_account">TIDAL 账号</string>
+    <string name="tidal_sign_in">登录</string>
+    <string name="tidal_sign_out">退出登录</string>
+    <string name="tidal_waiting">重试</string>
+    <string name="tidal_how">在 developer.tidal.com 创建一个应用。为它设置重定向地址 %1$s 以及 user.read、search.read、playlists.read 和 collection.read 权限范围，然后在此输入它的 Client ID。</string>
     <string name="phone_steady">手机防抖</string>
     <string name="keep_on_glasses">在眼镜上保留照片和视频</string>
     <string name="confirm_on_display">在 Display 上确认通话和短信</string>

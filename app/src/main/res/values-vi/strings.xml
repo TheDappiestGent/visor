@@ -392,6 +392,8 @@
     <string name="meta_ai_previous">Bài trước</string>
     <string name="meta_ai_stop">Dừng</string>
     <string name="meta_ai_restart">Bắt đầu lại</string>
+    <string name="meta_ai_shuffle_on">Đã bật phát ngẫu nhiên</string>
+    <string name="meta_ai_shuffle_off">Đã tắt phát ngẫu nhiên</string>
     <string name="meta_ai_hyperlapse">Quay hyperlapse</string>
     <string name="meta_ai_memories">Ghi nhớ</string>
     <string name="memories_empty">Chưa có gì được ghi nhớ</string>
@@ -1280,6 +1282,11 @@
     <string name="spotify_client_id">Client ID</string>
     <string name="spotify_client_secret">Client secret</string>
     <string name="youtube_music_api_key">Khóa API</string>
+    <string name="tidal_account">Tài khoản TIDAL</string>
+    <string name="tidal_sign_in">Đăng nhập</string>
+    <string name="tidal_sign_out">Đăng xuất</string>
+    <string name="tidal_waiting">Thử lại</string>
+    <string name="tidal_how">Tạo một ứng dụng tại developer.tidal.com. Đặt địa chỉ chuyển hướng %1$s và các phạm vi user.read, search.read, playlists.read và collection.read, rồi nhập Client ID của ứng dụng vào đây.</string>
     <string name="phone_steady">Chống rung bằng điện thoại</string>
     <string name="keep_on_glasses">Giữ ảnh và video trên kính</string>
     <string name="confirm_on_display">Xác nhận cuộc gọi và tin nhắn trên Display</string>
