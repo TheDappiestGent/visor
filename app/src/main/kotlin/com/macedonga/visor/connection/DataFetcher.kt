@@ -104,7 +104,7 @@ class DataFetcher @Inject constructor(
                         // Only the phone's own messages: never another provider or a file:// path into Visor's files.
                         if (uri.scheme != "content" || uri.authority !in MESSAGE_AUTHORITIES) return refuse("not a message file")
                         requests.rename(id, inner)
-                        return servePhone(uri, link.getQueryParameter("mimeType").orEmpty(), id, reply, mux)
+                        return servePhone(uri, link.getQueryParameter("mimeType").orEmpty(), q.scale, id, reply, mux)
                     }
                     else -> return refuse("not served: needs ${link.authority}'s own login")
                 }
@@ -150,8 +150,8 @@ class DataFetcher @Inject constructor(
         }
     }
 
-    /** A file of the phone's own messages: a video as its first frame, anything else as it is. */
-    private suspend fun servePhone(uri: Uri, mime: String, id: Long, reply: Int, mux: DataXConnection) {
+    /** A file of the phone's own messages: a video as its first frame, a photo at the size the lens can use, anything else as it is. */
+    private suspend fun servePhone(uri: Uri, mime: String, scale: Scale?, id: Long, reply: Int, mux: DataXConnection) {
         try {
             val sent = if (mime.startsWith("video/")) {
                 val frame = MediaMetadataRetriever().run {
@@ -165,6 +165,13 @@ class DataFetcher @Inject constructor(
                 val jpeg = ByteArrayOutputStream().also { frame.compress(Bitmap.CompressFormat.JPEG, DEFAULT_QUALITY, it) }.toByteArray()
                 sendAll(mux, reply, jpeg, DEFAULT_CHUNK, false)
                 jpeg.size.toLong()
+            } else if (mime.startsWith("image/")) {
+                val photo = context.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: error("it could not be opened")
+                // A full photo takes minutes over Bluetooth LE. One small already goes as it is, a moving GIF too.
+                val fitted = if (photo.size <= SMALL_PHOTO) photo else scaled(photo, scale ?: LENS_PHOTO) ?: photo
+                sendAll(mux, reply, fitted, DEFAULT_CHUNK, false)
+                log.add("Fetch: a chat's photo ($mime) went to the Display, ${fitted.size} of ${photo.size} bytes")
+                fitted.size.toLong()
             } else {
                 val input = context.contentResolver.openInputStream(uri) ?: error("it could not be opened")
                 stream(input, -1, DEFAULT_CHUNK, reply, mux)
@@ -176,6 +183,7 @@ class DataFetcher @Inject constructor(
             throw error
         } catch (error: Exception) {
             requests.finish(id, "failed: ${error.message}", failed = true)
+            log.add("Fetch: a chat's $mime did not go: ${error.javaClass.simpleName}")
             runCatching { mux.sendStatus(reply, INTERNAL_ERROR) }
         }
     }
@@ -303,6 +311,8 @@ class DataFetcher @Inject constructor(
         private const val FORMAT_PNG = 1
         private const val FORMAT_WEBP = 2
         private const val DEFAULT_QUALITY = 85
+        private const val SMALL_PHOTO = 60_000
+        private val LENS_PHOTO = Scale(width = 600, height = 600, format = 0, keepAspect = true, quality = 80)
         private const val PARALLEL = 4
         private const val TIMEOUT_MS = 20_000
         private val MESSAGE_AUTHORITIES = setOf("sms", "mms")
