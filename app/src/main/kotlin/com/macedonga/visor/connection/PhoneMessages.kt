@@ -194,21 +194,37 @@ class PhoneMessages @Inject constructor(
                 ?: numbers.takeIf { it.isNotEmpty() }?.let { runCatching { Telephony.Threads.getOrCreateThreadId(context, it.toSet()) }.getOrNull() }
             val count = request.varint(3).toInt().takeIf { it > 0 }?.coerceAtMost(MAX_MESSAGES) ?: DEFAULT_MESSAGES
             // A store thread that came back empty, or a chat the store does not hold, is answered from what its notifications showed.
-            val rows = (thread?.let { messagesOf(it, count) }.orEmpty()).ifEmpty { recentMessages(key, thread, numbers, count) }
+            // Reactions are texts of their own there, so it takes more of them to fill the count.
+            val depth = count + REACTION_DEPTH
+            val all = (thread?.let { messagesOf(it, depth) }.orEmpty()).ifEmpty { recentMessages(key, thread, numbers, depth) }
+            val given = Reactions.fold(all.map { Reactions.Row(it.text, it.date, if (it.box == Telephony.Sms.MESSAGE_TYPE_INBOX) it.address else ME, it.attachment) })
+            val rows = all.indices.filter { it !in given.folded }.take(count)
+            val names = HashMap<String, String>()
             var body = Wire.fieldBytes(1, requestId)
-            for (m in rows.asReversed()) {
-                // SgMessage: 1 id, 2 text, 3 time, 4 the address (the other side's, in or out), 7 attachment, 19 box, 20 service.
+            for (row in rows.asReversed()) {
+                val m = all[row]
+                // SgMessage: 1 id, 2 text, 3 time, 4 the address (the other side's, in or out), 7 attachment, 12 SgMsgReactions, 19 box, 20 service.
                 body += Wire.fieldBytes(
                     2,
                     Wire.fieldString(1, m.id) + Wire.fieldString(2, m.text) +
                         Wire.fieldVarint(3, m.date) + Wire.fieldString(4, m.address) +
                         (if (m.attachment) Wire.fieldVarint(7, 1) else ByteArray(0)) +
+                        // SgMsgReactions: 1 the emoji, 2 the names of who gave it.
+                        given.on[row].orEmpty().entries.groupBy({ it.value }, { it.key }).entries.fold(ByteArray(0)) { acc, (emoji, actors) ->
+                            acc + Wire.fieldBytes(12, actors.filter(String::isNotBlank).fold(Wire.fieldString(1, emoji)) { a, who ->
+                                a + Wire.fieldString(2, if (who == ME) ME else names.getOrPut(who) { nameOf(who) })
+                            })
+                        } +
                         Wire.fieldString(19, folder(m.box)) + Wire.fieldVarint(20, m.service),
                 )
             }
             body += Wire.fieldVarint(5, RESPONSE_FILE_BUS) + Wire.fieldString(7, thread?.toString() ?: key.ifEmpty { "0" })
             answer(mux, reply, MT_LOAD_MESSAGES, body, chunked)
             requests.finish(id, "${rows.size} messages", failed = false, bytes = body.size.toLong())
+            if (given.folded.isNotEmpty() || given.lost > 0) {
+                val shown = rows.sumOf { given.on[it]?.size ?: 0 }
+                log.add("Messages: $shown reactions shown on their messages; ${given.folded.size} of ${all.size} texts were reactions, ${given.lost} more to a message not found")
+            }
         } catch (e: Exception) {
             requests.finish(id, "failed: ${e.message}", failed = true)
         }
@@ -502,6 +518,9 @@ class PhoneMessages @Inject constructor(
         private const val MT_OUTGOING = 8
         private const val MT_LOAD_CALL_LOG = 11
         private const val MT_CHUNK = 32
+        private const val REACTION_DEPTH = 20
+        // The wearer among who reacted, as the Meta app names them.
+        private const val ME = "You"
         private val SERVED = setOf(MT_LOAD_THREADS, MT_LOAD_MESSAGES, MT_OUTGOING)
         // The types the Meta app reads WhatsApp's RPC envelope on.
         private val RPC_TYPES = setOf(1, 2, 8, 16, 44, 50, 52)
